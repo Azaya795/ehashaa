@@ -24,10 +24,12 @@ matplotlib.use("Agg")  # draw images without opening windows
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
+from app.compliance import check_compliance  # noqa: E402
 from app.layout_generator import STRATEGIES, generate_one, generate_random  # noqa: E402
 from app.metrics import compute_metrics, rule_score  # noqa: E402
 from app.ml.features import FEATURE_NAMES, extract_features  # noqa: E402
 from app.plot_utils import load_samples, rectangle  # noqa: E402
+from app.regulations import Constraints  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT_DIR = ROOT / "data" / "ml"
@@ -98,25 +100,31 @@ def main():
     while i < args.n:
         boundary = rng.choice(samples) if rng.random() < 0.4 else random_plot(rng)
         objects = random_objects(rng)
-        spacing, setback = rng.choice([1.0, 2.0, 3.0]), rng.choice([0.5, 1.5, 3.0])
-        mode = rng.random()
-        if mode < 0.35:
+        # Half follow the Mongolian norms, half use simple custom spacing (more variety).
+        if rng.random() < 0.5:
+            cons = Constraints(mode="standard")
+        else:
+            cons = Constraints(mode="custom", min_spacing=rng.choice([1.0, 2.0, 3.0]),
+                               setback=rng.choice([0.5, 1.5, 3.0]))
+        if rng.random() < 0.35:
             _, strategy, _ = rng.choice(STRATEGIES)
-            placed = generate_one(boundary, objects, strategy, spacing, setback)
-            source = f"strategy:{strategy}"
+            placed = generate_one(boundary, objects, strategy, cons)
+            source = f"strategy:{strategy}:{cons.mode}"
         else:
             sloppiness = rng.choice([0.0, 0.0, 0.3, 0.6])
-            placed = generate_random(boundary, objects, rng, spacing, setback, sloppiness)
-            source = f"random:sloppiness={sloppiness}"
+            placed = generate_random(boundary, objects, rng, cons, sloppiness)
+            source = f"random:{cons.mode}:sloppiness={sloppiness}"
 
-        m = compute_metrics(boundary, placed, spacing)
+        m = compute_metrics(boundary, placed, cons)
+        _, summary = check_compliance(m, placed)
+        m["norm_fail_count"] = summary["failed"]
         i += 1
         layout_id = f"L{i:04d}"
         draw(boundary, placed, img_dir / f"{layout_id}.png")
-        rows.append({"layout_id": layout_id, "source": source, "rule_score": rule_score(m),
+        rows.append({"layout_id": layout_id, "source": source, "rule_score": rule_score(m, summary),
                      **dict(zip(FEATURE_NAMES, extract_features(m)))})
         records.append({"layout_id": layout_id, "boundary": boundary, "objects": placed,
-                        "min_spacing": spacing, "setback": setback})
+                        "mode": cons.mode, "min_spacing": cons.min_spacing, "setback": cons.setback})
 
     pd.DataFrame(rows).to_csv(OUT_DIR / "layouts_features.csv", index=False)
     with open(OUT_DIR / "layouts.jsonl", "w", encoding="utf-8") as f:

@@ -1,10 +1,13 @@
 // Draws a land plot and its objects as SVG.
-// Coordinates are meters; y grows down; the top side is the street.
+// Coordinates are meters; y grows down. The street can be on any side.
+// Optional: the uploaded cadastral image underneath, and dashed "buildable zone" outlines.
 import { TYPE_INFO } from '../constants'
 
 const toPoints = (poly) => poly.map(([x, y]) => `${x},${y}`).join(' ')
 
-export default function LayoutView({ boundary, objects = [], showEdges = false, height = 320 }) {
+export default function LayoutView({
+  boundary, objects = [], streetSide = 'top', zones = null, image = null, showEdges = false, height = 320,
+}) {
   const xs = boundary.map((p) => p[0])
   const ys = boundary.map((p) => p[1])
   const minX = Math.min(...xs), maxX = Math.max(...xs)
@@ -12,22 +15,49 @@ export default function LayoutView({ boundary, objects = [], showEdges = false, 
   const size = Math.max(maxX - minX, maxY - minY)
   const pad = size * 0.08
   const font = size / 28
-  const top = minY - pad - font * 2 // room for the street label
+  const band = font * 1.8
+
+  // Room for the street band on its side.
+  const vb = {
+    x: minX - pad - (streetSide === 'left' ? band : 0),
+    y: minY - pad - (streetSide === 'top' ? band : 0),
+  }
+  vb.w = maxX + pad + (streetSide === 'right' ? band : 0) - vb.x
+  vb.h = maxY + pad + (streetSide === 'bottom' ? band : 0) - vb.y
+
+  const street = {
+    top: { x: vb.x, y: vb.y, w: vb.w, h: band },
+    bottom: { x: vb.x, y: vb.y + vb.h - band, w: vb.w, h: band },
+    left: { x: vb.x, y: vb.y, w: band, h: vb.h },
+    right: { x: vb.x + vb.w - band, y: vb.y, w: band, h: vb.h },
+  }[streetSide]
+  const vertical = streetSide === 'left' || streetSide === 'right'
+  const sx = street.x + street.w / 2, sy = street.y + street.h / 2
 
   return (
-    <svg
-      className="layout-svg"
-      viewBox={`${minX - pad} ${top} ${maxX - minX + 2 * pad} ${maxY - top + pad}`}
-      style={{ height }}
-    >
+    <svg className="layout-svg" viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} style={{ height }}>
+      {/* original cadastral image, scaled to meters */}
+      {image && (
+        <image href={image.url} x={-image.offsetX} y={-image.offsetY} width={image.width} height={image.height}
+          preserveAspectRatio="none" opacity={0.9} />
+      )}
+
       {/* street */}
-      <rect x={minX - pad} y={top} width={maxX - minX + 2 * pad} height={font * 1.8} fill="#d9d9d9" />
-      <text x={(minX + maxX) / 2} y={top + font * 1.25} fontSize={font} textAnchor="middle" fill="#555">
+      <rect x={street.x} y={street.y} width={street.w} height={street.h} fill="#d9d9d9" opacity={0.9} />
+      <text x={sx} y={sy + font * 0.35} fontSize={font} textAnchor="middle" fill="#555"
+        transform={vertical ? `rotate(-90 ${sx} ${sy})` : undefined}>
         ГУДАМЖ
       </text>
 
       {/* land plot */}
-      <polygon points={toPoints(boundary)} fill="#f4f1de" stroke="#222" strokeWidth={size / 150} />
+      <polygon points={toPoints(boundary)} fill="#f4f1de" fillOpacity={image ? 0.35 : 1}
+        stroke="#222" strokeWidth={size / 150} />
+
+      {/* where the house may stand according to the norms */}
+      {zones?.house?.map((z, i) => (
+        <polygon key={i} points={toPoints(z)} fill="none" stroke="#c0392b" strokeWidth={size / 400}
+          strokeDasharray={`${size / 80} ${size / 120}`} />
+      ))}
 
       {/* edge lengths */}
       {showEdges &&

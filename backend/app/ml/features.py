@@ -16,8 +16,11 @@ FEATURE_NAMES = [
     "spacing_violations",
     "min_gap_m",
     "house_to_street_m",
+    "house_to_neighbor_m",
     "garage_to_house_m",
     "parking_to_street_m",
+    "house_south_open_m",
+    "norm_fail_count",   # how many Mongolian-norm rules FAIL (app/compliance.py)
 ]
 
 MISSING = -1.0  # used when a value does not exist (e.g. no garage requested)

@@ -79,7 +79,12 @@ export default function BoundaryEditor({ onPlot }) {
         calibration_p2: calib[1],
         calibration_distance_m: Number(distance),
       })
-      onPlot({ boundary: r.boundary, area: r.area, source: 'image', name: file.name, imageUrl: image.url })
+      onPlot({
+        boundary: r.boundary, area: r.area, source: 'image', name: file.name,
+        // everything needed to draw the layout ON TOP of this image (in meters)
+        image: { url: image.url, width: image.w * r.meters_per_pixel, height: image.h * r.meters_per_pixel,
+                 offsetX: r.image_offset_m[0], offsetY: r.image_offset_m[1] },
+      })
       setMsg({ text: `Хил батлагдлаа: ${r.area} м² (1 pixel = ${r.meters_per_pixel} м)` })
     } catch (err) {
       setMsg({ error: true, text: err.message })

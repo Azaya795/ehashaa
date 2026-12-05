@@ -2,23 +2,26 @@
 GEOMETRY / RULE-BASED layout generator (Members 1 + 2).
 
 This is NOT machine learning. It is a search algorithm:
-  1. Shrink the plot by the "setback" distance -> the buildable area.
-  2. For each object (house first, then garage, parking, green):
-       - try many positions on a grid, in 2 rotations,
-       - sort the positions by a STRATEGY preference (e.g. "house near street"),
-       - take the first position that is inside the buildable area and keeps
-         at least `min_spacing` meters from every object already placed.
-  3. Different strategies give different layout alternatives.
-
-Coordinates: meters, y grows DOWN, the top side (small y) is the street.
+  1. Turn the plot so the street is on top (any street side works).
+  2. For each object type, compute its BUILDABLE ZONE from the rules
+     (e.g. house: 5 m from the street fence, 3 m from neighbour fences).
+  3. Place objects one by one (house, garage, parking, green):
+       - try every position on a grid, in 2 rotations,
+       - keep positions inside the zone and far enough from placed objects,
+       - pick the one the STRATEGY likes most (e.g. "house near street").
+  4. In "standard" mode, grow the green area towards 30 % of the land (rule R7).
+  5. Turn the result back to the original orientation.
 """
 import math
 import random
 
+import numpy as np
+import shapely
+from shapely.affinity import affine_transform
 from shapely.geometry import box
-from shapely.prepared import prep
 
-from .plot_utils import to_polygon
+from .plot_utils import street_and_side_lines, to_polygon
+from .regulations import Constraints
 
 PLACE_ORDER = {"house": 0, "garage": 1, "parking": 2, "green": 3}
 
@@ -28,85 +31,136 @@ STRATEGIES = [
     ("C", "side_cluster", "Барилгууд нэг талдаа, нөгөө тал нь ногоон"),
 ]
 
+# Rotation that brings each street side to the TOP, as affine matrices [a, b, d, e, xoff, yoff]:
+# x' = a*x + b*y,  y' = d*x + e*y
+TO_FRAME = {"top": [1, 0, 0, 1, 0, 0], "bottom": [-1, 0, 0, -1, 0, 0],
+            "left": [0, -1, 1, 0, 0, 0], "right": [0, 1, -1, 0, 0, 0]}
+FROM_FRAME = {"top": [1, 0, 0, 1, 0, 0], "bottom": [-1, 0, 0, -1, 0, 0],
+              "left": [0, 1, -1, 0, 0, 0], "right": [0, -1, 1, 0, 0, 0]}
 
+
+# ---------------------------------------------------------------- helpers
 def _sorted_objects(objects):
-    # Big, important things first: house, garage, parking, green.
     return sorted(objects, key=lambda o: (PLACE_ORDER[o["type"]], -o["width"] * o["length"]))
 
 
-def _grid_candidates(inner, w, l, step):
-    """All rectangles of size w x l (and rotated) whose corner is on the grid."""
-    min_x, min_y, max_x, max_y = inner.bounds
-    sizes = [(w, l, False)] if abs(w - l) < 1e-9 else [(w, l, False), (l, w, True)]
+def _zone(poly, street_lines, side_lines, d_street, d_side):
+    """Part of the plot where an object may stand, given fence distances."""
+    zone = poly
+    if d_street > 0 and not street_lines.is_empty:
+        zone = zone.difference(street_lines.buffer(d_street))
+    if d_side > 0 and not side_lines.is_empty:
+        zone = zone.difference(side_lines.buffer(d_side))
+    if zone.is_empty or zone.area < 0.5:
+        return None
+    shapely.prepare(zone)
+    return zone
+
+
+def _candidates(zone, w, l, step):
+    """All w x l rectangles (and rotated) on a grid inside the zone's bounding box."""
+    min_x, min_y, max_x, max_y = zone.bounds
     out = []
-    for cw, cl, rotated in sizes:
-        x = min_x
-        while x + cw <= max_x + 1e-9:
-            y = min_y
-            while y + cl <= max_y + 1e-9:
-                out.append((box(x, y, x + cw, y + cl), rotated))
-                y += step
-            x += step
+    sizes = [(w, l)] if abs(w - l) < 1e-9 else [(w, l), (l, w)]
+    for cw, cl in sizes:
+        if cw > max_x - min_x + 1e-9 or cl > max_y - min_y + 1e-9:
+            continue
+        # grid + "snap" positions touching the zone's corners, so a house that fits a
+        # narrow zone only barely (e.g. 10 m house in a 10.05 m strip) is not missed by the grid
+        snap = zone.simplify(0.1)
+        vx, vy = np.asarray(snap.exterior.coords if snap.geom_type == "Polygon" else
+                            [c for g in getattr(snap, "geoms", []) for c in g.exterior.coords] or [(min_x, min_y)]).T
+        xs = np.concatenate([np.arange(min_x, max_x - cw + 1e-9, step), [max_x - cw], vx, vx - cw])
+        ys = np.concatenate([np.arange(min_y, max_y - cl + 1e-9, step), [max_y - cl], vy, vy - cl])
+        xs = np.unique(np.round(xs[(xs >= min_x - 1e-9) & (xs <= max_x - cw + 1e-9)], 2))
+        ys = np.unique(np.round(ys[(ys >= min_y - 1e-9) & (ys <= max_y - cl + 1e-9)], 2))
+        X, Y = np.meshgrid(xs, ys)
+        X, Y = X.ravel(), Y.ravel()
+        out.append((shapely.box(X, Y, X + cw, Y + cl), X + cw / 2, Y + cl / 2))
     return out
 
 
-def _first_of(placed, kind):
-    for o in placed:
-        if o["type"] == kind:
-            return o["_geom"]
-    return None
+def _fit_mask(boxes, zone, placed, kind, cons):
+    ok = shapely.contains(zone, boxes)
+    for p in placed:
+        if not ok.any():
+            break
+        gap = cons.pair_gap(kind, p["type"])
+        ok &= shapely.distance(boxes, p["geom"]) >= gap - 1e-6
+        if gap < 1e-6:  # distance 0 also means "overlapping": allow touching only
+            ok &= ~shapely.intersects(boxes, p["geom"]) | shapely.touches(boxes, p["geom"])
+    return ok
 
 
-def _cost(strategy, kind, rect, bounds, placed, align=0.5):
-    """Smaller cost = more preferred position for this strategy.
-    align = preferred horizontal position of the house (0 left, 0.5 center, 1 right)."""
-    min_x, min_y, max_x, max_y = bounds
+def _costs(strategy, kind, boxes, cx, cy, frame_bounds, placed, align):
+    """Smaller cost = more preferred position for this strategy (vectorized)."""
+    min_x, min_y, max_x, max_y = frame_bounds
     W, H = max(max_x - min_x, 1e-9), max(max_y - min_y, 1e-9)
-    c = rect.centroid
-    nx, ny = (c.x - min_x) / W, (c.y - min_y) / H  # 0..1, ny=0 is the street
+    nx, ny = (cx - min_x) / W, (cy - min_y) / H  # ny = 0 is the street
     diag = math.hypot(W, H)
 
-    def near(other_kind):
-        g = _first_of(placed, other_kind)
-        return rect.distance(g) / diag if g is not None else 0.0
+    def near(other):
+        g = next((p["geom"] for p in placed if p["type"] == other), None)
+        return shapely.distance(boxes, g) / diag if g is not None else 0.0
 
     if strategy == "house_front":
-        table = {
-            "house": ny + 0.3 * abs(nx - align),
-            "garage": ny + 2 * near("house"),
-            "parking": ny + near("garage"),
-            "green": -ny,
-        }
+        table = {"house": lambda: ny + 0.3 * abs(nx - align),
+                 "garage": lambda: ny + 2 * near("house"),
+                 "parking": lambda: ny + near("garage"),
+                 "green": lambda: -ny}
     elif strategy == "house_back":
-        table = {
-            "house": (1 - ny) + 0.3 * abs(nx - align),
-            "garage": ny + 0.5 * near("house"),
-            "parking": ny + near("garage"),
-            "green": near("house") + 0.2 * abs(nx - 0.5),
-        }
+        table = {"house": lambda: (1 - ny) + 0.3 * abs(nx - align),
+                 "garage": lambda: ny + 0.5 * near("house"),
+                 "parking": lambda: ny + near("garage"),
+                 "green": lambda: near("house") + 0.2 * abs(nx - 0.5)}
     else:  # side_cluster: buildings on one side (left, or right when align == 1)
-        side = 1.0 if align == 1.0 else 0.0
-        sx = abs(nx - side)  # 0 = on the building side
-        table = {
-            "house": sx + 0.5 * ny,
-            "garage": sx + 2 * near("house"),
-            "parking": sx + ny,
-            "green": -sx,
-        }
-    return table[kind]
+        sx = abs(nx - (1.0 if align == 1.0 else 0.0))
+        table = {"house": lambda: sx + 0.5 * ny,
+                 "garage": lambda: sx + 2 * near("house"),
+                 "parking": lambda: sx + ny,
+                 "green": lambda: -sx}
+    return table[kind]()
 
 
-def _fits(rect, inner_prepared, placed, min_spacing):
-    if not inner_prepared.contains(rect):
-        return False
-    return all(rect.distance(o["_geom"]) >= min_spacing - 1e-6 for o in placed)
+def _best_position(kind, w, l, zone, placed, cons, strategy, frame_bounds, align, step):
+    best = None
+    placed = [p for p in placed if p["geom"] is not None]
+    for boxes, cx, cy in _candidates(zone, w, l, step):
+        ok = _fit_mask(boxes, zone, placed, kind, cons)
+        if not ok.any():
+            continue
+        cost = np.where(ok, _costs(strategy, kind, boxes, cx, cy, frame_bounds, placed, align), np.inf)
+        i = int(np.argmin(cost))
+        if best is None or cost[i] < best[0]:
+            best = (cost[i], boxes[i])
+    return None if best is None else best[1]
 
 
-def _to_output(obj, geom=None, rotated=False, note=""):
+class _Frame:
+    """The plot turned so that the street is on top, with every object's zone."""
+
+    def __init__(self, boundary, cons):
+        self.cons = cons
+        self.poly = affine_transform(to_polygon(boundary), TO_FRAME[cons.street_side])
+        street, side = street_and_side_lines(self.poly, "top")
+        self.zones = {t: _zone(self.poly, street, side, *cons.edge[t]) for t in PLACE_ORDER}
+        b = self.poly.bounds
+        self.step = max(0.5, max(b[2] - b[0], b[3] - b[1]) / 50)
+
+    def back(self, geom):
+        return affine_transform(geom, FROM_FRAME[self.cons.street_side])
+
+
+def _output(obj, geom=None, note="", size=None):
+    w, l = size or (obj["width"], obj["length"])
+    rotated = False
+    if geom is not None:
+        bx = geom.bounds
+        rotated = abs(w - l) > 1e-9 and abs((bx[2] - bx[0]) - w) > 1e-6
     return {
         "type": obj["type"],
-        "width": obj["width"],
-        "length": obj["length"],
+        "width": round(w, 2),
+        "length": round(l, 2),
         "placed": geom is not None,
         "polygon": [[round(x, 3), round(y, 3)] for x, y in list(geom.exterior.coords)[:-1]] if geom is not None else None,
         "rotated": rotated,
@@ -114,106 +168,138 @@ def _to_output(obj, geom=None, rotated=False, note=""):
     }
 
 
-def _buildable_area(poly, setback):
-    inner = poly.buffer(-setback, join_style="mitre") if setback > 0 else poly
-    if inner.is_empty:
-        return None
-    if inner.geom_type == "MultiPolygon":  # keep the biggest piece
-        inner = max(inner.geoms, key=lambda g: g.area)
-    return inner
-
-
-def _place_all(poly, inner, objects, strategy, min_spacing, align, green_early):
-    """One greedy pass. Returns (number placed, output list)."""
-    inner_p = prep(inner)
-    step = max(0.5, max(inner.bounds[2] - inner.bounds[0], inner.bounds[3] - inner.bounds[1]) / 50)
+# ---------------------------------------------------------------- main API
+def _place_all(frame, objects, strategy, align, green_early):
     ordered = _sorted_objects(objects)
-    if green_early:  # try the big green area right after the house
+    if green_early:
         ordered = ordered[:1] + [o for o in ordered[1:] if o["type"] == "green"] + \
                   [o for o in ordered[1:] if o["type"] != "green"]
-    placed, result = [], []  # placed = objects with their Shapely geometry in "_geom"
+    placed = []
     for obj in ordered:
-        candidates = _grid_candidates(inner, obj["width"], obj["length"], step)
-        candidates.sort(key=lambda c: _cost(strategy, obj["type"], c[0], poly.bounds, placed, align))
-        chosen = next((c for c in candidates if _fits(c[0], inner_p, placed, min_spacing)), None)
-        if chosen is None:
-            result.append(_to_output(obj, note="Талбайд багтсангүй (хэмжээ эсвэл зайн дүрэм)"))
-            continue
-        geom, rotated = chosen
-        placed.append({"type": obj["type"], "_geom": geom})
-        result.append(_to_output(obj, geom, rotated))
-    result.sort(key=lambda o: PLACE_ORDER[o["type"]])
-    return len(placed), result
+        zone = frame.zones[obj["type"]]
+        geom = None
+        if zone is not None:
+            geom = _best_position(obj["type"], obj["width"], obj["length"], zone, placed,
+                                  frame.cons, strategy, frame.poly.bounds, align, frame.step)
+        placed.append({"type": obj["type"], "obj": obj, "geom": geom})
+    return placed
 
 
-# Variations tried for every strategy: house centered / left / right,
-# and placing the green area earlier. The first variation that places the
-# MOST objects wins, so the strategy's main idea is kept when possible.
+def _grow_green(frame, placed, strategy, align):
+    """Rule R7: make the lawn at least 30 % of the land if there is room."""
+    item = next((p for p in placed if p["type"] == "green"), None)
+    zone = frame.zones["green"]
+    if item is None or zone is None:
+        return
+    gw, gl = item["obj"]["width"], item["obj"]["length"]
+    target = frame.cons.green_target_pct / 100 * frame.poly.area * 1.02
+    if gw * gl >= target:
+        return
+    others = [p for p in placed if p is not item]
+    s_max = math.sqrt(target / (gw * gl))
+    for s in np.linspace(s_max, 1.0, 15):
+        area = gw * gl * s * s
+        for aspect in (gw / gl, 1.0, 1.5, 1 / 1.5, 2.0, 0.5):
+            w = math.sqrt(area * aspect)
+            l = area / w
+            geom = _best_position("green", w, l, zone, others, frame.cons, strategy,
+                                  frame.poly.bounds, align, frame.step)
+            if geom is not None:
+                bx = geom.bounds
+                item["geom"], item["size"] = geom, (bx[2] - bx[0], bx[3] - bx[1])
+                if s > 1.0001:
+                    item["note"] = (f"30%-ийн шаардлагын (R7) дагуу {gw:g}×{gl:g} м-ээс "
+                                    f"{bx[2] - bx[0]:.1f}×{bx[3] - bx[1]:.1f} м болгож томруулав")
+                return
+
+
+# Variations tried for every strategy (house centered / left / right, green earlier).
 VARIANTS = [(0.5, False), (0.0, False), (1.0, False), (0.5, True), (0.0, True), (1.0, True)]
 
 
-def generate_one(boundary, objects, strategy, min_spacing=2.0, setback=1.5):
-    """Place all objects with one strategy. Returns a list of placed objects."""
-    poly = to_polygon(boundary)
-    inner = _buildable_area(poly, setback)
-    if inner is None:
-        return [_to_output(o, note="Setback хэт их тул барих талбай үлдсэнгүй") for o in objects]
-
-    best_count, best = -1, None
+def generate_one(boundary, objects, strategy, cons: Constraints):
+    frame = _Frame(boundary, cons)
+    best = None
     for align, green_early in VARIANTS:
-        count, result = _place_all(poly, inner, objects, strategy, min_spacing, align, green_early)
-        if count > best_count:
-            best_count, best = count, result
+        placed = _place_all(frame, objects, strategy, align, green_early)
+        count = sum(p["geom"] is not None for p in placed)
+        if best is None or count > best[0]:
+            best = (count, placed, align)
         if count == len(objects):
-            break  # everything fits - no need to try more
-    return best
+            break
+    _, placed, align = best
+    if cons.mode == "standard":
+        _grow_green(frame, placed, strategy, align)
+
+    result = []
+    for p in sorted(placed, key=lambda p: PLACE_ORDER[p["type"]]):
+        if p["geom"] is None:
+            why = ("Норм дүрмийн зай (гудамж/хөршийн хил, объект хоорондын зай)-нд багтсангүй"
+                   if cons.mode == "standard" else "Талбайд багтсангүй (хэмжээ эсвэл зайн дүрэм)")
+            result.append(_output(p["obj"], note=why))
+        else:
+            size = p.get("size")
+            if size is not None and frame.cons.street_side in ("left", "right"):
+                size = (size[1], size[0])  # frame was turned 90 degrees
+            result.append(_output(p["obj"], frame.back(p["geom"]), p.get("note", ""), size))
+    return result
 
 
-def generate_layouts(boundary, objects, min_spacing=2.0, setback=1.5):
+def generate_layouts(boundary, objects, cons: Constraints):
     """Generate the 3 strategy alternatives A, B, C."""
-    layouts = []
-    for layout_id, strategy, label in STRATEGIES:
-        layouts.append({
-            "id": layout_id,
-            "strategy": strategy,
-            "strategy_label": label,
-            "objects": generate_one(boundary, objects, strategy, min_spacing, setback),
-        })
-    return layouts
+    return [
+        {"id": lid, "strategy": strategy, "strategy_label": label,
+         "objects": generate_one(boundary, objects, strategy, cons)}
+        for lid, strategy, label in STRATEGIES
+    ]
 
 
-def generate_random(boundary, objects, rng: random.Random, min_spacing=2.0, setback=1.5, sloppiness=0.0):
+def buildable_zones(boundary, cons: Constraints):
+    """Zones (in original coordinates) for drawing dashed 'buildable' outlines in the UI."""
+    frame = _Frame(boundary, cons)
+    out = {}
+    for t in ("house", "garage"):
+        z = frame.zones[t]
+        if z is None:
+            continue
+        z = frame.back(z)
+        polys = list(z.geoms) if z.geom_type == "MultiPolygon" else [z]
+        out[t] = [[[round(x, 2), round(y, 2)] for x, y in list(p.exterior.coords)[:-1]]
+                  for p in polys if p.geom_type == "Polygon"]
+    return out
+
+
+def generate_random(boundary, objects, rng: random.Random, cons: Constraints, sloppiness=0.0):
     """
     Random layout, used ONLY to build the ML rating dataset (good + bad examples).
-    sloppiness = probability that an object is dropped at a random spot
-    while IGNORING the rules (creates overlaps / boundary problems on purpose).
+    sloppiness = probability that an object is dropped at a random spot IGNORING the rules.
     """
-    poly = to_polygon(boundary)
-    inner = _buildable_area(poly, setback) or poly
-    inner_p = prep(inner)
-    min_x, min_y, max_x, max_y = poly.bounds
-    placed, result = [], []
+    frame = _Frame(boundary, cons)
+    min_x, min_y, max_x, max_y = frame.poly.bounds
+    placed = []
     for obj in _sorted_objects(objects):
         w, l = obj["width"], obj["length"]
-        rotated = rng.random() < 0.5
-        if rotated:
+        if rng.random() < 0.5:
             w, l = l, w
         geom = None
-        if rng.random() < sloppiness:
+        zone = frame.zones[obj["type"]]
+        if rng.random() < sloppiness or zone is None:
             x = rng.uniform(min_x - w * 0.2, max(min_x, max_x - w * 0.8))
             y = rng.uniform(min_y - l * 0.2, max(min_y, max_y - l * 0.8))
             geom = box(x, y, x + w, y + l)
         else:
+            zb = zone.bounds
+            others = [p for p in placed if p["geom"] is not None]
             for _ in range(300):
-                x = rng.uniform(inner.bounds[0], max(inner.bounds[0], inner.bounds[2] - w))
-                y = rng.uniform(inner.bounds[1], max(inner.bounds[1], inner.bounds[3] - l))
+                x = rng.uniform(zb[0], max(zb[0], zb[2] - w))
+                y = rng.uniform(zb[1], max(zb[1], zb[3] - l))
                 cand = box(x, y, x + w, y + l)
-                if _fits(cand, inner_p, placed, min_spacing):
+                if _fit_mask(np.array([cand]), zone, others, obj["type"], cons)[0]:
                     geom = cand
                     break
-        if geom is None:
-            result.append(_to_output(obj, note="Талбайд багтсангүй"))
-            continue
-        placed.append({"type": obj["type"], "_geom": geom})
-        result.append(_to_output(obj, geom, rotated))
-    return result
+        placed.append({"type": obj["type"], "obj": obj, "geom": geom})
+    return [
+        _output(p["obj"], frame.back(p["geom"])) if p["geom"] is not None
+        else _output(p["obj"], note="Талбайд багтсангүй")
+        for p in sorted(placed, key=lambda p: PLACE_ORDER[p["type"]])
+    ]

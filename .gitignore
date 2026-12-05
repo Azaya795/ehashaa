@@ -16,3 +16,6 @@ backend/smartplot.db
 
 # OS
 .DS_Store
+
+# norm PDF files (large, kept locally; index is in data/regulations/)
+durem/

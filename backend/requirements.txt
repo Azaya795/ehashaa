@@ -11,5 +11,7 @@ joblib
 matplotlib
 opencv-python-headless
 google-genai
+anthropic
+pypdf
 pytest
 httpx

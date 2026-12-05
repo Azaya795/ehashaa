@@ -1,125 +1,160 @@
 """
 Layout explanations (Member 4).
 
-Two sources, always labeled honestly in the API response:
-  - "template": rule-based text built from the metrics. Always works, no AI.
-  - "gemini"  : Google Gemini generates the text. Used only when a
-                GEMINI_API_KEY is set AND the call succeeds within the timeout.
-                On any error we fall back to the template.
+Sources, always labeled honestly in the API response:
+  - "template": rule-based text built from the metrics and norm checks. Always works, no AI.
+  - "claude" / "gemini": the AI writes the text. It receives the Mongolian norm texts
+    (app/regulations.py), the measured numbers and the compliance check results,
+    and must cite rule ids (R1, R6 ...). On ANY error we fall back to the template.
 """
 import json
-import os
 
-from dotenv import load_dotenv
-
-load_dotenv()
+from . import ai_client
+from .regulations import DOCS, RULES
 
 TYPE_MN = {"house": "Байшин", "garage": "Гараж", "parking": "Зогсоол", "green": "Ногоон талбай"}
 
 
+# ---------------------------------------------------------------- template (no AI)
 def template_explanation(layout):
     m = layout["metrics"]
+    fails = [c for c in layout["compliance"] if c["status"] == "fail"]
     pros, cons, tips = [], [], []
 
     if m["placed_ratio"] == 1:
-        pros.append("сонгосон бүх объект талбайд багтсан")
+        pros.append("Сонгосон бүх объект талбайд багтсан")
     else:
         missing = [TYPE_MN[o["type"]] for o in layout["objects"] if not o["placed"]]
         cons.append(f"{', '.join(missing)} багтсангүй")
-        tips.append("багтаагүй объектын хэмжээг багасгах эсвэл setback/зайн дүрмийг бууруулах")
+        tips.append("Багтаагүй объектын хэмжээг багасгах (жишиг байшин 50–130 м², UCS1101C)")
 
-    u = m["utilization_pct"]
-    if 35 <= u <= 65:
-        pros.append(f"газар ашиглалт тэнцвэртэй ({u}%)")
-    elif u < 35:
-        cons.append(f"газар ашиглалт бага ({u}%), сул талбай их")
-        tips.append("ногоон талбай эсвэл нэмэлт барилгыг томруулах боломжтой")
-    else:
-        cons.append(f"газар ашиглалт өндөр ({u}%), сул зай бага")
-        tips.append("хөдөлгөөний зам, галын аюулгүй байдлын зайг шалгах")
+    passed = layout["compliance_summary"]["passed"]
+    if not fails:
+        pros.append(f"Шалгасан {passed} норм дүрэм бүгд хангагдсан")
+    for c in fails:
+        cons.append(f"{c['title']}: {c['actual']} (шаардлага {c['requirement']}) [{c['rule_id']}]")
+        if c["rule_id"] == "R7":
+            need = max(0.0, 0.30 * m["land_area"] - m["green_area"])
+            tips.append(f"Ногоон талбайг дор хаяж {need:.0f} м²-аар нэмэх [R7]")
+        elif c["rule_id"] == "R6":
+            tips.append("Барилгын суурийн талбайг багасгах эсвэл 2 давхар болгох [R6]")
+        elif c["rule_id"] in ("R1", "R2", "R3", "R4", "R5"):
+            tips.append(f"Объектыг шилжүүлж {c['requirement']} зайг хангах [{c['rule_id']}]")
 
-    if m["green_pct"] >= 15:
-        pros.append(f"ногоон талбай хангалттай ({m['green_pct']}%)")
-    else:
-        cons.append(f"ногоон талбай бага ({m['green_pct']}%)")
-        tips.append("ногоон талбайг газрын 15%-иас дээш болгох")
-
-    d = m.get("garage_to_house_m")
-    if d is not None:
-        (pros if d <= 6 else cons).append(f"гараж байшингаас {d} м зайтай")
+    sun = m.get("house_south_open_m")
+    if sun is not None:
+        (pros if sun >= 8 else cons).append(f"Байшингийн өмнө тал {sun:g} м чөлөөтэй (нарны гэрэл) [R9]")
     d = m.get("parking_to_street_m")
-    if d is not None:
-        if d <= 4:
-            pros.append("зогсоол гудамж руу ойр тул машин орж гарахад хялбар")
-        else:
-            cons.append(f"зогсоол гудамжнаас {d} м зайтай")
-            tips.append("зогсоолыг гудамжны тал руу ойртуулах")
+    if d is not None and d <= 4:
+        pros.append("Зогсоол гудамж руу ойр тул машин орж гарахад хялбар")
+    for o in layout["objects"]:
+        if o.get("note") and o["placed"]:
+            pros.append(o["note"])
 
-    if not m["is_valid"]:
-        cons.append("давхцал эсвэл зайн дүрмийн зөрчил бий")
-
-    text = f"Хувилбар {layout['id']} ({layout['strategy_label']}). "
-    if pros:
-        text += "Давуу тал: " + "; ".join(pros) + ". "
-    if cons:
-        text += "Сул тал: " + "; ".join(cons) + ". "
-    if tips:
-        text += "Зөвлөмж: " + "; ".join(tips) + "."
-    return {"text": text.strip(), "source": "template"}
+    summary = (f"Хувилбар {layout['id']} ({layout['strategy_label']}): газар ашиглалт {m['utilization_pct']}%, "
+               f"барилгажилт {m['building_coverage_pct']}%, ногоон {m['green_pct']}%. "
+               f"Норм: {passed} хангасан, {len(fails)} зөрчилтэй.")
+    return {"text": summary, "source": "template", "pros": pros, "cons": cons, "suggestions": tips,
+            "rules": sorted({c["rule_id"] for c in fails})}
 
 
-def gemini_explanations(layouts, timeout_seconds=15):
-    """Returns {layout_id: text} from Gemini, or None if unavailable/failed."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        return None
-    try:
-        from google import genai
-        from google.genai import types
-
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_seconds * 1000))
-        summary = [
-            {
-                "id": l["id"],
-                "strategy": l["strategy_label"],
-                "metrics": {k: l["metrics"][k] for k in (
-                    "land_area", "utilization_pct", "building_coverage_pct", "green_pct",
-                    "open_area_pct", "placed_count", "requested_count", "is_valid",
-                    "garage_to_house_m", "parking_to_street_m", "house_to_street_m")},
-                "rank": l["rank"],
-                "not_placed": [o["type"] for o in l["objects"] if not o["placed"]],
-            }
-            for l in layouts
-        ]
-        prompt = (
-            "Та газрын төлөвлөлтийн зөвлөх. Доорх 2D layout хувилбаруудыг харьцуул. "
-            "Хувилбар бүрт Монгол хэлээр 3-4 өгүүлбэр бич: давуу тал, сул тал, "
-            "газар ашиглалтыг сайжруулах энгийн зөвлөмж. Зөвхөн өгөгдсөн тоонд тулгуурла, "
-            "байхгүй мэдээлэл зохиож болохгүй. Дээд тал нь гудамж. "
-            'Хариуг JSON хэлбэрээр: {"A": "...", "B": "...", "C": "..."}\n\n'
-            + json.dumps(summary, ensure_ascii=False)
-        )
-        response = client.models.generate_content(
-            model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
-            contents=prompt,
-            config=types.GenerateContentConfig(response_mime_type="application/json", temperature=0.4),
-        )
-        data = json.loads(response.text)
-        return {str(k): str(v) for k, v in data.items()}
-    except Exception as exc:  # network, quota, wrong key, bad JSON ...
-        print(f"[explainer] Gemini failed, using template fallback: {exc}")
-        return None
+def template_overall(layouts):
+    best = min(layouts, key=lambda l: l["rank"])
+    fails = best["compliance_summary"]["failed"]
+    return {"text": f"Хамгийн өндөр үнэлгээтэй нь Хувилбар {best['id']} ({best['strategy_label']}). "
+                    f"Норм дүрмийн {fails} зөрчилтэй." + (" Зөрчлийг доорх зөвлөмжийн дагуу засна уу." if fails else ""),
+            "source": "template"}
 
 
-def explain_all(layouts, use_gemini):
-    gem = gemini_explanations(layouts) if use_gemini else None
+# ---------------------------------------------------------------- AI
+SYSTEM = (
+    "Та Монгол Улсын амины орон сууцны эдэлбэр газрын төлөвлөлтийн мэргэжлийн зөвлөх. "
+    "Танд норм дүрмийн заалтууд (R1...), layout хувилбаруудын хэмжилт, норм дүрмийн шалгалтын үр дүн өгөгдөнө. "
+    "Дүрэм: (1) Зөвхөн өгөгдсөн тоо, шалгалтын үр дүнд тулгуурла; байхгүй хэмжээ, норм зохиож болохгүй. "
+    "(2) Норм дурдах бүрдээ (R6) гэх мэтээр дугаарыг нь иш тат. "
+    "(3) 'not_checked' төлөвтэй дүрмийг хангасан гэж бүү хэл. "
+    "(4) Зөвлөмж нь тодорхой, тоотой байна (жишээ нь 'ногоон талбайг 40 м²-аар нэмэх'). "
+    "(5) Энгийн, ойлгомжтой Монгол хэлээр бич. (6) Зөвхөн JSON буцаа."
+)
+
+
+def _prompt(layouts, context):
+    rules = "\n".join(f"{rid}: {r['title']}. Эх сурвалж: {r['source']}. \"{r['text']}\"" for rid, r in RULES.items())
+    docs = "\n".join(f"{k}: {v}" for k, v in DOCS.items())
+    data = [
+        {
+            "id": l["id"], "strategy": l["strategy_label"], "rank": l["rank"],
+            "rule_score": l["rule_score"], "ml_score": l.get("ml_score"),
+            "metrics": {k: l["metrics"].get(k) for k in (
+                "land_area", "building_area", "green_area", "utilization_pct", "building_coverage_pct",
+                "green_pct", "open_area_pct", "placed_count", "requested_count", "house_to_street_m",
+                "house_to_neighbor_m", "garage_to_house_m", "garage_to_street_m", "parking_to_street_m",
+                "house_south_open_m")},
+            "objects": [{"type": o["type"], "size_m": [o["width"], o["length"]], "placed": o["placed"],
+                         "note": o.get("note", "")} for o in l["objects"]],
+            "compliance": [{k: c[k] for k in ("rule_id", "status", "requirement", "actual")} for c in l["compliance"]],
+        }
+        for l in layouts
+    ]
+    ids = ", ".join(f'"{l["id"]}"' for l in layouts)
+    return (
+        f"НОРМ ДҮРМИЙН ЗААЛТУУД:\n{rules}\n\nБАРИМТ БИЧГҮҮД:\n{docs}\n\n"
+        f"ТАЛБАЙН НӨХЦӨЛ:\n{json.dumps(context, ensure_ascii=False)}\n\n"
+        f"LAYOUT ХУВИЛБАРУУД:\n{json.dumps(data, ensure_ascii=False)}\n\n"
+        "Хариуг JSON-оор өг: overall = хувилбаруудыг харьцуулж аль нь яагаад "
+        "тохиромжтойг 2-3 өгүүлбэрээр; layouts = хувилбар бүрт {id, summary (1-2 өгүүлбэр), pros, cons, "
+        "suggestions (тоотой, тодорхой), rules (иш татсан R дугаарууд)}. Мөр бүр товч байна.\n"
+        f"layouts дотор яг эдгээр id байна: {ids}."
+    )
+
+
+_LIST = {"type": "array", "items": {"type": "string"}}
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "overall": {"type": "string", "description": "2-3 өгүүлбэр харьцуулалт, зөвлөмж"},
+        "layouts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}, "summary": {"type": "string"}, "pros": _LIST,
+                               "cons": _LIST, "suggestions": _LIST, "rules": _LIST},
+                "required": ["id", "summary", "pros", "cons", "suggestions", "rules"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["overall", "layouts"],
+    "additionalProperties": False,
+}
+
+
+def explain_all(layouts, use_ai, context):
+    """Fills layout['explanation'] for every layout and returns the overall comparison."""
     for layout in layouts:
-        if gem and gem.get(layout["id"]):
-            layout["explanation"] = {"text": gem[layout["id"]], "source": "gemini"}
-        else:
-            layout["explanation"] = template_explanation(layout)
-    return layouts
-
-
-def gemini_configured():
-    return bool(os.getenv("GEMINI_API_KEY", "").strip())
+        layout["explanation"] = template_explanation(layout)
+    overall = template_overall(layouts)
+    if not use_ai:
+        return overall
+    try:
+        name, data = ai_client.ask_json(_prompt(layouts, context), SCHEMA, system=SYSTEM, timeout=120)
+        per_layout = data.get("layouts", {})
+        if isinstance(per_layout, list):  # tool-use schema returns a list of {"id": ...}
+            per_layout = {str(item.get("id")): item for item in per_layout if isinstance(item, dict)}
+        for layout in layouts:
+            item = per_layout.get(layout["id"])
+            if not item:
+                continue
+            layout["explanation"] = {
+                "text": str(item.get("summary", "")),
+                "source": name,
+                "pros": [str(x) for x in item.get("pros", [])],
+                "cons": [str(x) for x in item.get("cons", [])],
+                "suggestions": [str(x) for x in item.get("suggestions", [])],
+                "rules": [str(x) for x in item.get("rules", []) if str(x) in RULES],
+            }
+        if data.get("overall"):
+            overall = {"text": str(data["overall"]), "source": name}
+    except (ai_client.AIError, ValueError, AttributeError) as exc:
+        print(f"[explainer] using template fallback: {exc}")
+    return overall

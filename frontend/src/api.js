@@ -33,5 +33,8 @@ export const api = {
     form.append('file', file)
     return request('/api/boundary/detect', { method: 'POST', body: form })
   },
-  generate: (body, useGemini) => request(`/api/layouts/generate?use_gemini=${useGemini}`, json(body)),
+  generate: (body, useAI) => request(`/api/layouts/generate?use_ai=${useAI}`, json(body)),
+  explain: (result) => request('/api/layouts/explain', json(result)),
+  rules: () => request('/api/rules'),
+  askRules: (question) => request('/api/rules/ask', json({ question })),
 }

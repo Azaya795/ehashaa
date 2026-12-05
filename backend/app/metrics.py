@@ -3,22 +3,38 @@ Layout measurements + transparent RULE-BASED score (Member 3).
 
 The rule_score below is a hand-written formula, NOT a trained model.
 The trained ML model lives in app/ml/ and is reported separately.
+Compliance with Mongolian norms is checked in app/compliance.py.
 """
 from itertools import combinations
 
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
-from .plot_utils import to_polygon
+from .plot_utils import street_and_side_lines, to_polygon
+from .regulations import Constraints
 
 BUILDING_TYPES = ("house", "garage")
 EPS = 1e-6
+TOL = 0.01  # 1 cm tolerance: coordinates are rounded to millimetres in the API
 
 
-def compute_metrics(boundary, objects, min_spacing):
+def _south_open(house, plot, others):
+    """Free distance in front of the house's SOUTH side (north is up, so south = +y)."""
+    min_x, _, max_x, max_y = house.bounds
+    cx = (min_x + max_x) / 2
+    ray = LineString([(cx, max_y), (cx, max_y + 10_000)])
+    hit = ray.intersection(plot.boundary)
+    fence = min((p.y for p in getattr(hit, "geoms", [hit]) if not p.is_empty and p.y > max_y - EPS),
+                default=max_y) - max_y
+    blocking = [g.bounds[1] - max_y for g in others
+                if g.bounds[1] >= max_y - EPS and g.bounds[0] < max_x and g.bounds[2] > min_x]
+    return max(0.0, min([fence] + blocking))
+
+
+def compute_metrics(boundary, objects, cons: Constraints):
     plot = to_polygon(boundary)
     land = plot.area
-    street_y = plot.bounds[1]  # top side = street
+    street_lines, side_lines = street_and_side_lines(plot, cons.street_side)
 
     placed = [o for o in objects if o["placed"]]
     geoms = [(o["type"], Polygon(o["polygon"])) for o in placed]
@@ -30,22 +46,26 @@ def compute_metrics(boundary, objects, min_spacing):
 
     overlap_count = spacing_violations = 0
     gaps = []
-    for (_, a), (_, b) in combinations(geoms, 2):
+    for (ta, a), (tb, b) in combinations(geoms, 2):
         if a.intersection(b).area > 0.01:
             overlap_count += 1
             continue
         d = a.distance(b)
         gaps.append(d)
-        if d < min_spacing - EPS:
+        if d < cons.pair_gap(ta, tb) - TOL:
             spacing_violations += 1
 
-    boundary_violations = sum(1 for _, g in geoms if not plot.buffer(EPS).contains(g))
+    boundary_violations = sum(1 for _, g in geoms if not plot.buffer(TOL).contains(g))
 
     def first(kind):
         return next((g for t, g in geoms if t == kind), None)
 
+    def dist(g, lines):
+        return round(g.distance(lines), 2) if g is not None and not lines.is_empty else None
+
     house, garage, parking = first("house"), first("garage"), first("parking")
     requested = len(objects)
+    sun_blockers = [g for t, g in geoms if t in ("garage", "parking") or (t == "house" and g is not house)]
 
     m = {
         "land_area": round(land, 2),
@@ -65,45 +85,45 @@ def compute_metrics(boundary, objects, min_spacing):
         "boundary_violations": boundary_violations,
         "spacing_violations": spacing_violations,
         "min_gap_m": round(min(gaps), 2) if gaps else None,
-        "house_to_street_m": round(house.bounds[1] - street_y, 2) if house is not None else None,
+        "house_to_street_m": dist(house, street_lines),
+        "house_to_neighbor_m": dist(house, side_lines),
+        "garage_to_street_m": dist(garage, street_lines),
+        "garage_to_neighbor_m": dist(garage, side_lines),
         "garage_to_house_m": round(garage.distance(house), 2) if garage is not None and house is not None else None,
-        "parking_to_street_m": round(parking.bounds[1] - street_y, 2) if parking is not None else None,
+        "parking_to_street_m": dist(parking, street_lines),
+        "house_south_open_m": round(_south_open(house, plot, sun_blockers), 2) if house is not None else None,
     }
     m["is_valid"] = overlap_count == 0 and boundary_violations == 0 and spacing_violations == 0
     m["requested_types"] = sorted({o["type"] for o in objects})
     return m
 
 
-def rule_score(m):
+def rule_score(m, compliance_summary):
     """
     Transparent 0-100 score. Each part is explained so anyone can check it:
-      35 pts  all requested objects were placed
-      20 pts  land utilization close to a 35-65 % "comfortable" band
-      15 pts  green area >= 15 % of the land
-      10 pts  garage close to the house (short walk)
-      10 pts  parking close to the street (easy car access)
-      10 pts  no rule violations at all
+      30 pts  all requested objects were placed
+      30 pts  share of checkable Mongolian-norm rules that PASS (app/compliance.py)
+      10 pts  green area >= 30 % of the land (rule R7)
+      10 pts  parking close to the street (short driveway)
+      10 pts  open space south of the house, up to 10 m (sunlight, rule R9)
+      10 pts  no overlaps / outside-plot objects / spacing problems
     Penalties: -15 per overlap, -15 per object outside the plot, -5 per spacing problem.
     """
-    s = 35 * m["placed_ratio"]
+    s = 30 * m["placed_ratio"]
 
-    u = m["utilization_pct"]
-    dist_from_band = 0 if 35 <= u <= 65 else min(abs(u - 35), abs(u - 65))
-    s += 20 * max(0.0, 1 - dist_from_band / 35)
+    checked = compliance_summary["passed"] + compliance_summary["failed"]
+    s += 30 * (compliance_summary["passed"] / checked if checked else 1.0)
 
-    s += 15 * min(m["green_pct"] / 15, 1.0)
+    s += 10 * min(m["green_pct"] / 30, 1.0)
 
-    types = m["requested_types"]
-    if "garage" in types:
-        d = m["garage_to_house_m"]
-        s += 10 * max(0.0, 1 - d / 15) if d is not None else 0
-    else:
-        s += 10
-    if "parking" in types:
+    if "parking" in m["requested_types"]:
         d = m["parking_to_street_m"]
         s += 10 * max(0.0, 1 - d / 15) if d is not None else 0
     else:
         s += 10
+
+    d = m["house_south_open_m"]
+    s += 10 * min(d / 10, 1.0) if d is not None else 0
 
     if m["is_valid"]:
         s += 10

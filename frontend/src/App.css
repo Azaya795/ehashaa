@@ -92,3 +92,31 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .results-table .best { background: #e8f6f3; font-weight: 600; }
 
 footer { margin-top: 24px; font-size: 12px; color: #7b8794; text-align: center; }
+
+/* --- norms, AI explanation, regulations Q&A --- */
+button.link { background: none; border: none; padding: 4px 0; color: #2a6f62; font-weight: 600; }
+button.chip { padding: 3px 9px; font-size: 12px; border-radius: 999px; margin: 2px; }
+.presets { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 6px 0; }
+.presets .hint { margin-right: 4px; }
+.compliance { margin-top: 6px; font-size: 13px; }
+.compliance table { width: 100%; border-collapse: collapse; }
+.compliance td { padding: 4px; border-bottom: 1px solid #eef0f2; vertical-align: top; }
+.compliance tr.fail { background: #fdecea; }
+.src { font-size: 11px; color: #7b8794; }
+.nowrap { white-space: nowrap; }
+.exp-list { font-size: 13px; margin-top: 6px; }
+.exp-list ul { margin: 2px 0 0; padding-left: 18px; }
+.exp-list li { margin: 2px 0; line-height: 1.4; }
+.exp-list.pros b { color: #1e7e34; }
+.exp-list.cons b { color: #c0392b; }
+.exp-list.tips b { color: #2a6f62; }
+.overall { flex-basis: 100%; background: #f8fafc; border-radius: 8px; padding: 10px; }
+.overall p { margin: 6px 0 0; line-height: 1.5; }
+.assumptions { flex-basis: 100%; font-size: 13px; color: #52606d; }
+.rules-ask .grow { flex: 1; padding: 7px; border: 1px solid #cbd2d9; border-radius: 6px; font-size: 14px; min-width: 0; }
+.rules-ask .row { flex-wrap: nowrap; }
+.examples { margin: 4px 0; }
+.answer { background: #f8fafc; border-radius: 8px; padding: 10px; margin-top: 8px; font-size: 14px; }
+.answer .pre { white-space: pre-wrap; line-height: 1.5; }
+.answer ol { padding-left: 18px; }
+.answer li { margin: 6px 0; }

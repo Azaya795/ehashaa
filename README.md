@@ -6,7 +6,9 @@
 |---|---|---|
 | Layout үүсгэх | Shapely, grid search | **Geometry / дүрэмд суурилсан** алгоритм. ML биш |
 | Layout үнэлэх | scikit-learn RandomForestRegressor | Багийн гишүүдийн **хүний үнэлгээ** дээр сургана |
-| Тайлбар | Gemini API → template fallback | Эх сурвалж нь UI дээр үргэлж харагдана |
+| Норм дүрэм | `durem/` PDF → R1–R12 дүрэм (`app/regulations.py`) | Зай, барилгажилт ≤40/30%, ногоон ≥30% г.м. layout үүсгэх ба шалгахад ашиглана |
+| Норм дүрмийн хайлт (RAG) | pypdf → TF-IDF хайлт → Claude | PDF-ээс олдсон хэсгийг иш татаж хариулна |
+| Тайлбар | Claude эсвэл Gemini API → template fallback | Норм дүрэм + хэмжилтэд тулгуурлана; эх сурвалж UI дээр үргэлж харагдана |
 | Зураг | OpenCV | Хил **санал болгоно**, хэрэглэгч засна, масштабыг заавал calibrate хийнэ |
 | Backend | FastAPI + SQLite | `http://localhost:8000/docs` |
 | Frontend | React (Vite) + SVG | `http://localhost:5173` |
@@ -25,7 +27,7 @@ cd backend
 python3.11 -m venv .venv          # эсвэл python3.12
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env              # Gemini key байвал .env дотор бичнэ
+cp .env.example .env              # Claude/Gemini key байвал .env дотор бичнэ
 ```
 Windows (PowerShell):
 ```powershell
@@ -79,10 +81,29 @@ pytest -q
 4. `backend/models/layout_rf.joblib` үүснэ. Backend-ийг restart хийх шаардлагагүй.
    UI дээр "ML model: сургасан" гэж гарна.
 
-## 6. Gemini (заавал биш)
-https://aistudio.google.com → API key авч `backend/.env`-д `GEMINI_API_KEY=...` гэж бичнэ. Backend-ийг restart хийнэ.
-Key байхгүй эсвэл алдаа гарвал систем автоматаар **template тайлбар** ашиглаж, үүнийгээ UI дээр шошгоор харуулна.
+## 6. AI тайлбар: Claude эсвэл Gemini (заавал биш)
+`backend/.env` файлд **аль нэг** key-г бичээд backend-ийг restart хийнэ:
+
+| AI | Key авах | `.env` мөр | Төлбөр |
+|---|---|---|---|
+| Claude | https://console.anthropic.com → API Keys | `ANTHROPIC_API_KEY=sk-ant-...` | Төлбөртэй (кредит цэнэглэнэ) |
+| Gemini | https://aistudio.google.com | `GEMINI_API_KEY=...` | Үнэгүй хязгаартай |
+
+Хоёулангийнх нь key байвал `AI_PROVIDER=claude` эсвэл `AI_PROVIDER=gemini` гэж сонгоно (хоосон бол Claude-ыг ашиглана).
+UI дээрх "AI-аар тайлбарлуулах" checkbox-ыг чагтлахад AI ажиллана.
+Key байхгүй, кредит дууссан, интернэтгүй зэрэг ямар нэг алдаа гарвал систем автоматаар **template тайлбар** ашиглаж, үүнийгээ UI дээр шошгоор харуулна.
 `.env` файлыг **хэзээ ч commit хийхгүй** (`.gitignore`-д орсон).
+
+Claude-ийн тайлбар **structured outputs** (JSON schema)-аар ирдэг тул хариу үргэлж зөв JSON байна. Хурдан харагдуулахын тулд UI эхлээд layout + template тайлбарыг (<1 сек) харуулж, дараа нь `/api/layouts/explain`-ээр Claude-ийн тайлбарыг (~30 сек) авч солино.
+
+## 6.1 Норм дүрмийн сан (durem PDF)
+`durem/` хавтсанд норм дүрмийн PDF-үүдийг хийнэ (том файл тул git-д **ороогүй**). Хайлтын индексийг нэг удаа үүсгэнэ:
+```bash
+cd backend && source .venv/bin/activate
+python -m app.rag build      # → data/regulations/chunks.jsonl
+```
+- Layout үүсгэлт: стандарт горимд R1–R5 зай (байшин ↔ гудамж 5 м / дотор зам 3 м, хөрш 3 м, гараж ↔ хөрш 1 м, гараж ↔ цонх 6 м), R6 барилгажилт, R7 ногоон ≥30% хэрэгжинэ. Заалт бүрийн эх сурвалжийг `GET /api/rules`-ээс харна.
+- "Норм дүрмээс асуух" хэсэг: асуултад хамгийн ойр PDF хэсгүүдийг олж Claude-аар [1], [2] иш татсан хариулт гаргана. Скан хийсэн (текстгүй) PDF-үүд индекст ороогүй.
 
 ## 7. Түгээмэл алдаа
 | Алдаа | Шийдэл |
@@ -106,7 +127,7 @@ docs/               API гэрээ, диаграм, баримт
 ```
 
 ## 9. Хязгаарлалт (шударгаар)
-- Газрын **дээд тал = гудамж** гэж үзнэ.
+- Гудамжны талыг хэрэглэгч сонгоно (дээд/доод/зүүн/баруун); хойд зүг = зургийн дээд тал гэж үзнэ (нарны гэрлийн R9).
 - Объектууд нь тэгш өнцөгт хэлбэртэй бөгөөд 0° эсвэл 90° эргэлттэй байна.
-- Хотын төлөвлөлтийн бодит норм (галын зай гэх мэт) хэрэгжүүлээгүй. Хэрэглэгч зайн дүрмээ өөрөө оруулна.
+- R1–R8-ыг хэмжиж шалгана; R9 мэдээллийн чанартай; R10–R12 (мод, хөршийн цонх, өндөр) **шалгагдаагүй** гэж шударгаар харуулна. Энэ нь албан ёсны зураг төслийн магадлалыг орлохгүй.
 - ML model ~250 layout, 5 хүний үнэлгээн дээр сурсан тул жижиг, субъектив dataset юм. Үр дүнг `backend/models/model_report.json`-оос харна уу.

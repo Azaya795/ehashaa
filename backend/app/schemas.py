@@ -4,15 +4,16 @@ API contract (data formats) shared by the whole team.
 COORDINATE RULE (everyone follows this):
   - All lengths are in METERS.
   - Origin (0, 0) is the TOP-LEFT corner; x grows to the right, y grows DOWN
-    (same as SVG and images).
-  - The TOP side of the plot (small y) is treated as the STREET side.
+    (same as SVG and images). North is UP.
+  - The street can be on any side: street_side = top | bottom | left | right.
 """
-from typing import List, Literal, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
 Point = List[float]  # [x, y]
 ObjectType = Literal["house", "garage", "parking", "green"]
+Source = Literal["claude", "gemini", "template"]
 
 
 class ObjectRequest(BaseModel):
@@ -24,8 +25,11 @@ class ObjectRequest(BaseModel):
 class GenerateRequest(BaseModel):
     boundary: List[Point] = Field(min_length=3)
     objects: List[ObjectRequest] = Field(min_length=1)
+    rules_mode: Literal["standard", "custom"] = "standard"
+    street_side: Literal["top", "bottom", "left", "right"] = "top"
+    street_kind: Literal["street", "access"] = "street"
     min_spacing: float = Field(default=2.0, ge=0, le=20)
-    setback: float = Field(default=1.5, ge=0, le=20)
+    setback: float = Field(default=1.5, ge=0, le=20, description="custom mode only")
 
 
 class RectangleRequest(BaseModel):
@@ -40,6 +44,10 @@ class PixelBoundaryRequest(BaseModel):
     calibration_distance_m: float = Field(gt=0, description="real distance between p1 and p2")
 
 
+class AskRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=500)
+
+
 class PlacedObject(BaseModel):
     type: ObjectType
     width: float
@@ -50,9 +58,27 @@ class PlacedObject(BaseModel):
     note: str = ""
 
 
+class ComplianceItem(BaseModel):
+    rule_id: str
+    title: str
+    source: str
+    status: Literal["pass", "fail", "info", "not_checked"]
+    requirement: str
+    actual: str
+
+
 class Explanation(BaseModel):
     text: str
-    source: Literal["gemini", "template"]
+    source: Source
+    pros: List[str] = []
+    cons: List[str] = []
+    suggestions: List[str] = []
+    rules: List[str] = []
+
+
+class Overall(BaseModel):
+    text: str
+    source: Source
 
 
 class Layout(BaseModel):
@@ -61,6 +87,8 @@ class Layout(BaseModel):
     strategy_label: str
     objects: List[PlacedObject]
     metrics: dict
+    compliance: List[ComplianceItem]
+    compliance_summary: Dict[str, int]
     rule_score: float
     ml_score: Optional[float] = None
     rank: int = 0
@@ -70,6 +98,11 @@ class Layout(BaseModel):
 class GenerateResponse(BaseModel):
     land_area: float
     boundary: List[Point]
+    street_side: str
+    rules_mode: str
+    buildable_zones: Dict[str, List[List[Point]]]
+    assumptions: List[str]
     layouts: List[Layout]
+    overall: Overall
     ranking_method: Literal["ml_model", "rule_based"]
     ranking_note: str

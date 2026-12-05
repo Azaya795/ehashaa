@@ -1,14 +1,18 @@
 """
 Land plot helpers (Member 2 - Data Engineer).
 
-A plot boundary is a list of [x, y] points in meters.
+A plot boundary is a list of [x, y] points in meters (y grows DOWN).
 """
 import json
 from pathlib import Path
 
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, MultiLineString, Polygon
+from shapely.geometry.polygon import orient
 
 SAMPLE_DIR = Path(__file__).resolve().parents[2] / "data" / "sample_plots"
+
+# Direction that points TOWARDS the street, for each street side (y grows down).
+SIDE_VECTORS = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}
 
 
 class PlotError(ValueError):
@@ -27,6 +31,30 @@ def to_polygon(boundary):
     return poly
 
 
+def street_and_side_lines(poly, street_side="top"):
+    """
+    Split the plot fence into STREET edges and NEIGHBOUR (side) edges.
+    A street edge faces the street direction and lies on the street-most part of the plot.
+    """
+    vx, vy = SIDE_VECTORS[street_side]
+    ring = list(orient(poly, sign=1.0).exterior.coords)
+    proj = [x * vx + y * vy for x, y in ring]
+    extreme = max(proj)
+    tol = max(1.0, 0.1 * (extreme - min(proj)))
+
+    street, side = [], []
+    for (x1, y1), (x2, y2) in zip(ring[:-1], ring[1:]):
+        dx, dy = x2 - x1, y2 - y1
+        length = (dx * dx + dy * dy) ** 0.5
+        if length < 1e-9:
+            continue
+        nx, ny = dy / length, -dx / length  # outward normal of a positively oriented ring
+        mid = ((x1 + x2) / 2) * vx + ((y1 + y2) / 2) * vy
+        facing = nx * vx + ny * vy > 0.7
+        (street if facing and mid >= extreme - tol else side).append(LineString([(x1, y1), (x2, y2)]))
+    return MultiLineString(street), MultiLineString(side)
+
+
 def normalize(boundary):
     """Shift points so the smallest x and y become 0 (keeps shape and size)."""
     min_x = min(p[0] for p in boundary)
@@ -35,7 +63,7 @@ def normalize(boundary):
 
 
 def rectangle(width, length):
-    """A width x length rectangle plot. Top side (y=0) is the street side."""
+    """A width x length rectangle plot."""
     return [[0, 0], [width, 0], [width, length], [0, length]]
 
 

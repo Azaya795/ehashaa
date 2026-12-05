@@ -14,7 +14,7 @@ flowchart LR
     GEN --> MET[metrics<br/>area, utilization, violations]
     MET --> ML[ml/predictor<br/>RandomForest]
     MET --> EX[explainer]
-    EX -. API key байвал .-> GEM[(Gemini API)]
+    EX -. API key байвал .-> GEM[(Claude / Gemini API)]
     API --> DB[(SQLite)]
   end
   TR[ml/train_model] --> MODEL[(layout_rf.joblib)]
@@ -56,7 +56,7 @@ flowchart TD
   H --> I{ML model байна уу?}
   I -- Тийм --> J[ML оноогоор эрэмбэлэх]
   I -- Үгүй --> K[rule_score-оор эрэмбэлэх]
-  J --> L{Gemini?}
+  J --> L{Claude / Gemini?}
   K --> L
   L -- Амжилттай --> M[AI тайлбар]
   L -- Үгүй/алдаа --> N[Template тайлбар]

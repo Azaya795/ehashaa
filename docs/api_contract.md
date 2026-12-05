@@ -2,16 +2,19 @@
 
 Base URL: `http://localhost:8000`. Interactive docs: `/docs`.
 
-**Координат:** метр, (0,0) нь зүүн дээд булан, x баруун тийш, y доош. Дээд тал (бага y) нь гудамж.
+**Координат:** метр, (0,0) нь зүүн дээд булан, x баруун тийш, y доош. Гудамжны талыг `street_side`-аар заана.
 
 | Method | Path | Зорилго |
 |---|---|---|
-| GET | `/api/health` | Backend, ML model, Gemini-ийн төлөв |
+| GET | `/api/health` | Backend, ML model, AI тайлбарын төлөв (`ai_provider`: `claude` / `gemini` / `null`) |
 | GET | `/api/samples` | Sample газрууд |
 | POST | `/api/plots/rectangle` | `{width, length}` → тэгш өнцөгт polygon |
 | POST | `/api/boundary/detect` | Зураг (multipart `file`) → OpenCV-ийн санал болгосон хил, **pixel** |
 | POST | `/api/boundary/from-pixels` | Pixel цэг + calibration → **метр** polygon |
-| POST | `/api/layouts/generate?use_gemini=false` | Layout үүсгэх, үнэлэх, тайлбарлах |
+| POST | `/api/layouts/generate?use_ai=false` | Layout үүсгэх, норм шалгах, үнэлэх, (template) тайлбар |
+| POST | `/api/layouts/explain` | generate-ийн хариуг өгөхөд Claude/Gemini тайлбар `{overall, explanations: {A: ...}}` |
+| GET | `/api/rules` | R1–R12 норм дүрэм, эх сурвалж, баримт бичгүүд |
+| POST | `/api/rules/ask` | `{question}` → `{answer, source, sources: [{n, doc, page, excerpt}]}` (durem PDF хайлт) |
 | GET | `/api/history`, `/api/history/{id}` | SQLite түүх |
 
 ## POST /api/boundary/from-pixels
@@ -28,11 +31,15 @@ Request:
   "boundary": [[0,0],[20,0],[20,30],[0,30]],
   "objects": [{"type": "house", "width": 10, "length": 12},
               {"type": "garage", "width": 4, "length": 6}],
+  "rules_mode": "standard",
+  "street_side": "top",
+  "street_kind": "street",
   "min_spacing": 2.0,
   "setback": 1.5
 }
 ```
-`type` ∈ `house | garage | parking | green`.
+`type` ∈ `house | garage | parking | green`. `rules_mode`: `standard` (Монгол норм R1–R7) эсвэл `custom` (`min_spacing`, `setback` ашиглана). `street_side` ∈ `top|bottom|left|right`, `street_kind` ∈ `street|access_road`.
+Response-д мөн `buildable_zones`, `assumptions`, `overall`, layout бүрт `compliance` (`rule_id, status: pass|fail|info|not_checked, requirement, actual`) ба `compliance_summary` байна.
 
 Response:
 ```json
@@ -54,7 +61,8 @@ Response:
                 "parking_to_street_m": 1.5, "is_valid": true},
     "rule_score": 84.8,
     "ml_score": null,
-    "explanation": {"text": "...", "source": "template | gemini"}
+    "explanation": {"text": "...", "source": "template | claude | gemini",
+                    "pros": [], "cons": [], "suggestions": [], "rules": ["R7"]}
   }]
 }
 ```
