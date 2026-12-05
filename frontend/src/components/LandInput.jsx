@@ -2,9 +2,10 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import BoundaryEditor from './BoundaryEditor'
+import CoordinateEditor from './CoordinateEditor'
 
-export default function LandInput({ onPlot }) {
-  const [tab, setTab] = useState('sample')
+export default function LandInput({ onPlot, plot }) {
+  const [tab, setTab] = useState(plot?.source === 'coordinates' ? 'coordinates' : 'sample')
   const [samples, setSamples] = useState([])
   const [width, setWidth] = useState(20)
   const [length, setLength] = useState(30)
@@ -16,7 +17,7 @@ export default function LandInput({ onPlot }) {
 
   function chooseSample(id) {
     const s = samples.find((x) => x.id === id)
-    if (s) onPlot({ boundary: s.boundary, source: 'sample', name: `${s.name} (SAMPLE)` })
+    if (s) onPlot({ boundary: s.boundary, source: 'sample', name: s.name, id: s.id })
   }
 
   async function useDimensions() {
@@ -32,13 +33,13 @@ export default function LandInput({ onPlot }) {
   return (
     <div>
       <div className="tabs">
+        <button className={tab === 'coordinates' ? 'active' : ''} onClick={() => setTab('coordinates')}>Кадастр</button>
         <button className={tab === 'sample' ? 'active' : ''} onClick={() => setTab('sample')}>Жишээ газар</button>
-        <button className={tab === 'dims' ? 'active' : ''} onClick={() => setTab('dims')}>Хэмжээ оруулах</button>
-        <button className={tab === 'image' ? 'active' : ''} onClick={() => setTab('image')}>Зураг (кадастр)</button>
+        <button className={tab === 'dims' ? 'active' : ''} onClick={() => setTab('dims')}>Хэмжээс</button>
       </div>
 
       {tab === 'sample' && (
-        <select defaultValue="" onChange={(e) => chooseSample(e.target.value)}>
+        <select aria-label="Жишээ газар" value={plot?.source === 'sample' ? plot.id : ''} onChange={(e) => chooseSample(e.target.value)}>
           <option value="" disabled>-- Жишээ газар сонгох --</option>
           {samples.map((s) => (
             <option key={s.id} value={s.id}>{s.name}</option>
@@ -54,7 +55,13 @@ export default function LandInput({ onPlot }) {
         </div>
       )}
 
-      {tab === 'image' && <BoundaryEditor onPlot={onPlot} />}
+      {tab === 'coordinates' && <>
+        <CoordinateEditor onPlot={onPlot} confirmed={plot?.request} />
+        <details className="trace-editor">
+          <summary>Солбицолгүй зургаас хил зурах</summary>
+          <BoundaryEditor onPlot={onPlot} />
+        </details>
+      </>}
       {error && <p className="error">{error}</p>}
     </div>
   )

@@ -4,6 +4,7 @@ pydantic
 python-multipart
 python-dotenv
 shapely
+rasterio>=1.4,<2
 numpy
 pandas
 scikit-learn

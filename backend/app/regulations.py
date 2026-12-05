@@ -1,8 +1,7 @@
 """
 Mongolian building/planning rules used by SmartPlot AI (Member 1 + 4).
 
-Every number below was read from the documents in the team's `durem/` folder.
-Each rule keeps its SOURCE (document + clause) so the UI and the AI can cite it.
+Each rule keeps its source (document and clause) so the UI and the AI can cite it.
 
 IMPORTANT assumptions (shown to the user, too):
   - The plot boundary on the street side is treated as the street "red line".
@@ -17,7 +16,12 @@ DOCS = {
     "BNbD30-01-24": "БНбД 30-01-24 Хот, суурины төлөвлөлт, барилгажилтын норм ба дүрэм (2024, төсөл)",
     "BNbD31-05-05": "БНбД 31-05-05 Нэг айлын сууц",
     "UCS1101C": "UCS 1101C:2025 Эрчим хүчний хэмнэлттэй амины орон сууцны жишиг зураг төсөл",
+    "MNS5924": "MNS 5924:2015 Нүхэн жорлон, угаадсны нүх. Техникийн шаардлага",
 }
+
+TOILET_DWELLING_DISTANCE = 8.0
+TOILET_APRON_M = 0.5  # MNS 5924:2015 §6.5.1
+TOILET_SOURCE_URL = "https://baigal.gs.gov.mn/wp-content/uploads/2023/06/MNS-5924-FULL.pdf#page=10"
 
 # id -> rule. "text" is a short quote/paraphrase of the clause.
 RULES = {
@@ -64,12 +68,18 @@ RULES = {
     "R12": {"title": "Сууц ≤10 м, туслах барилга ≤4.8 м өндөр",
             "source": "UCS1105B 4.4",
             "text": "Сууцны барилгын зөвшөөрөгдөх дээд өндөр 10 м, хашаан доторх туслах барилгынх 4.8 м."},
+    "R13": {"title": "Нүхэн жорлонгоос гэр, амины сууц хүртэл 8 м",
+            "source": "MNS 5924:2015 §8.4, Хүснэгт 2",
+            "text": "Жорлонг ноёлох салхины доод талд байрлуулж, гэр ба амины сууцнаас 8 м, ус түгээх цэг ба гүний худгаас 25 м, усны эх үүсвэр ба голын эргээс 200 м-ээс багагүй зай барина."},
+    "R14": {"title": "Нүхэн жорлонгийн орчны нөхцөл",
+            "source": "MNS 5924:2015 §6.8, §7.4, §8.3–8.4",
+            "text": "Үерийн ус буудаг болон нийтийн эзэмшлийн газрыг хасаж, усны цэг, хөрс, хөршийн барилга ба ноёлох салхины чиглэлийг нягтална."},
 }
 
 # Typical house footprints from the reference designs (UCS1101C figures 3-14), m².
 TYPICAL_HOUSES_M2 = [50, 60, 80, 100, 130]
 
-BUILDINGS = ("house", "garage")
+BUILDINGS = ("house", "garage", "ger", "greenhouse", "toilet")
 
 
 @dataclass
@@ -81,6 +91,9 @@ class Constraints:
     min_spacing: float = 2.0        # user's general gap between objects
     setback: float = 1.5            # custom mode only: same gap from every fence
     edge: dict = field(default_factory=dict)
+    entrance_clearances: tuple = ()
+    frontage: tuple = ()
+    vehicle_gate: tuple = ()
 
     def __post_init__(self):
         if self.mode == "standard":
@@ -91,15 +104,21 @@ class Constraints:
                 "garage": (5.0, 1.0),           # R2, R4
                 "parking": (0.0, 0.0),          # R8: only needs to be inside the plot
                 "green": (0.0, 0.0),
+                # Conservative planning buffers. These objects need a separate project review.
+                "ger": (house_street, 3.0),
+                "greenhouse": (5.0, 1.0),
+                "toilet": (5.0, 1.0),
             }
         else:
-            self.edge = {t: (self.setback, self.setback) for t in ("house", "garage", "parking", "green")}
+            self.edge = {t: (self.setback, self.setback) for t in (*BUILDINGS, "parking", "green")}
 
     def pair_gap(self, a, b):
         """Minimum distance between two objects of types a and b."""
+        pair = {a, b}
+        if "toilet" in pair and pair & {"house", "ger"}:
+            return max(self.min_spacing, TOILET_DWELLING_DISTANCE)
         if self.mode != "standard":
             return self.min_spacing
-        pair = {a, b}
         if pair == {"house", "garage"}:
             return 6.0                      # R5
         if pair == {"garage", "parking"}:

@@ -31,16 +31,17 @@ def to_polygon(boundary):
     return poly
 
 
-def street_and_side_lines(poly, street_side="top"):
+def street_and_side_lines(poly, street_side="top", frontage=None):
     """
     Split the plot fence into STREET edges and NEIGHBOUR (side) edges.
-    A street edge faces the street direction and lies on the street-most part of the plot.
+    The edge bearing the entrances also counts as frontage when one was chosen.
     """
     vx, vy = SIDE_VECTORS[street_side]
     ring = list(orient(poly, sign=1.0).exterior.coords)
     proj = [x * vx + y * vy for x, y in ring]
     extreme = max(proj)
     tol = max(1.0, 0.1 * (extreme - min(proj)))
+    entrance_edge = LineString(frontage) if frontage else None
 
     street, side = [], []
     for (x1, y1), (x2, y2) in zip(ring[:-1], ring[1:]):
@@ -51,7 +52,9 @@ def street_and_side_lines(poly, street_side="top"):
         nx, ny = dy / length, -dx / length  # outward normal of a positively oriented ring
         mid = ((x1 + x2) / 2) * vx + ((y1 + y2) / 2) * vy
         facing = nx * vx + ny * vy > 0.7
-        (street if facing and mid >= extreme - tol else side).append(LineString([(x1, y1), (x2, y2)]))
+        line = LineString([(x1, y1), (x2, y2)])
+        is_frontage = entrance_edge is not None and line.equals(entrance_edge)
+        (street if is_frontage or (facing and mid >= extreme - tol) else side).append(line)
     return MultiLineString(street), MultiLineString(side)
 
 

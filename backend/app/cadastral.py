@@ -1,0 +1,196 @@
+"""Convert confirmed cadastral coordinates and retrieve a preliminary site context."""
+
+from concurrent.futures import ThreadPoolExecutor
+from math import atan, cos, degrees, floor, isfinite, radians
+from xml.etree import ElementTree
+
+import httpx
+import numpy as np
+import rasterio
+from rasterio.errors import RasterioError
+from rasterio.warp import transform
+from rasterio.windows import Window
+from shapely.geometry import LineString
+from shapely.ops import nearest_points
+
+from .plot_utils import PlotError, plot_info, to_polygon
+
+
+DEM_NAME = "Copernicus GLO-30"
+ROAD_SOURCE = "© OpenStreetMap contributors"
+DEM_BUCKET = "https://copernicus-dem-30m.s3.amazonaws.com"
+ROAD_API = "https://api.openstreetmap.org/api/0.6/map"
+ROAD_CLASSES = {"primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "service", "track"}
+ROAD_OUTWARD = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}
+
+
+def coordinate_plot(request):
+    xs, ys = zip(*request.corners)
+    if not all(isfinite(value) for value in (*xs, *ys)):
+        raise PlotError("Солбицлын утга бүр тоо байх ёстой.")
+    if request.epsg == 4326:
+        if not all(87 <= x <= 120 for x in xs) or not all(41 <= y <= 53 for y in ys):
+            raise PlotError("Уртраг, өргөргийн дараалал болон Монгол дахь байршлыг шалгана уу.")
+        metric_epsg = 32600 + floor((sum(xs) / len(xs) + 180) / 6) + 1
+        east, north = transform(4326, metric_epsg, xs, ys)
+        lons, lats = xs, ys
+    else:
+        metric_epsg = request.epsg
+        if not all(100_000 <= x <= 900_000 for x in xs) or not all(4_500_000 <= y <= 6_000_000 for y in ys):
+            raise PlotError("UTM X, Y утга болон аравтын цэгийг шалгана уу.")
+        east, north = xs, ys
+        lons, lats = transform(metric_epsg, 4326, xs, ys)
+    if not all(87 <= x <= 120 for x in lons) or not all(41 <= y <= 53 for y in lats):
+        raise PlotError("EPSG код болон солбицлын утгаа шалгана уу.")
+    west, top = min(east), max(north)
+    if max(east) - west > 1000 or top - min(north) > 1000:
+        raise PlotError("Талбарын хэмжээ их байна. Бүх булан нэг талбарынх эсэхийг шалгана уу.")
+    boundary = [[round(x - west, 3), round(top - y, 3)] for x, y in zip(east, north)]
+    if len({tuple(p) for p in boundary}) != len(boundary):
+        raise PlotError("Давхардсан булан байна. Булан бүрийг нэг удаа оруулна уу.")
+    try:
+        info = plot_info(boundary)
+    except PlotError as exc:
+        raise PlotError("Булангийн дараалал болон талбайн хэмжээг нягтална уу.") from exc
+    difference = round(info["area"] - request.printed_area, 2) if request.printed_area else None
+    return {**info, "lonlat": [list(p) for p in zip(lons, lats)], "metric_epsg": metric_epsg,
+            "origin_m": [west, top], "printed_area": request.printed_area, "area_difference_m2": difference}
+
+
+def _sample_heights(dataset, longitudes, latitudes):
+    inverse = ~dataset.transform
+    locations = [(col - 0.5, row - 0.5) for col, row in
+                 (inverse * (lon, lat) for lon, lat in zip(longitudes, latitudes))]
+    left = floor(min(col for col, _ in locations))
+    top = floor(min(row for _, row in locations))
+    right = floor(max(col for col, _ in locations)) + 2
+    bottom = floor(max(row for _, row in locations)) + 2
+    if left < 0 or top < 0 or right > dataset.width or bottom > dataset.height:
+        raise ValueError("Талбар өндрийн зургийн хоёр хэсэг дамнасан байна.")
+    values = dataset.read(1, window=Window(left, top, right - left, bottom - top), masked=True)
+    heights = []
+    for col, row in locations:
+        ix, iy = floor(col), floor(row)
+        u, v = col - ix, row - iy
+        pixels = values[iy - top:iy - top + 2, ix - left:ix - left + 2]
+        if np.ma.getmaskarray(pixels).any() or not np.isfinite(pixels).all() or (np.abs(pixels) > 9000).any():
+            raise ValueError("Талбарын зарим цэгийн өндөр дутуу байна.")
+        height = np.array([1 - v, v]) @ pixels @ np.array([1 - u, u])
+        heights.append(float(height))
+    return heights
+
+
+def _grade(boundary, heights):
+    x, south = np.asarray(boundary, dtype=float).T
+    dx, dy, _ = np.linalg.lstsq(np.column_stack((x - x.mean(), south - south.mean(), np.ones(len(x)))),
+                                heights, rcond=None)[0]
+    grade = float(np.hypot(dx, dy))
+    # Bearing of the downhill vector, clockwise from north.
+    bearing = float(degrees(np.arctan2(-dx, dy)) % 360) if grade >= 0.001 else None
+    return {"grade_pct": round(100 * grade, 1), "grade_deg": round(degrees(atan(grade)), 1),
+            "downhill_deg": round(bearing) % 360 if bearing is not None else None}
+
+
+def terrain(plot):
+    lons, lats = zip(*plot["lonlat"])
+    lon, lat = sum(lons) / len(lons), sum(lats) / len(lats)
+    tile = f"Copernicus_DSM_COG_10_N{floor(lat):02d}_00_E{floor(lon):03d}_00_DEM"
+    url = f"{DEM_BUCKET}/{tile}/{tile}.tif"
+    try:
+        with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_TIMEOUT="10"):
+            with rasterio.open(f"/vsicurl/{url}") as dataset:
+                heights = _sample_heights(dataset, lons, lats)
+        return {"status": "available", "source": DEM_NAME, "resolution_m": 30,
+                "height_m": round(float(np.mean(heights)), 1), "range_m": round(max(heights) - min(heights), 1),
+                **_grade(plot["boundary"], heights)}
+    except (RasterioError, OSError, ValueError):
+        return {"status": "unavailable", "source": DEM_NAME}
+
+
+def _road_lines(xml, metric_epsg, origin):
+    root = ElementTree.fromstring(xml)
+    nodes = root.findall("node")
+    if not nodes:
+        return []
+    longitude = [float(node.attrib["lon"]) for node in nodes]
+    latitude = [float(node.attrib["lat"]) for node in nodes]
+    east, north = transform(4326, metric_epsg, longitude, latitude)
+    local = {node.attrib["id"]: (x - origin[0], origin[1] - y) for node, x, y in zip(nodes, east, north)}
+    roads = []
+    for way in root.findall("way"):
+        tags = {tag.attrib["k"]: tag.attrib["v"] for tag in way.findall("tag")}
+        if tags.get("highway") not in ROAD_CLASSES or any(tags.get(k) in {"private", "no"}
+                                                         for k in ("access", "vehicle", "motor_vehicle")):
+            continue
+        # An OSM bbox can omit nodes at the far ends of a mapped way.
+        # Keep the visible contiguous segments without bridging unknown gaps.
+        points = []
+        for node in way.findall("nd"):
+            point = local.get(node.attrib["ref"])
+            if point is None:
+                if len(points) >= 2:
+                    roads.append((LineString(points), way.attrib["id"], tags))
+                points = []
+            else:
+                points.append(point)
+        if len(points) >= 2:
+            roads.append((LineString(points), way.attrib["id"], tags))
+    return roads
+
+
+def _gate_candidate(boundary, roads):
+    polygon = to_polygon(boundary)
+    interior = polygon.buffer(-0.03)
+    center = np.array([polygon.centroid.x, polygon.centroid.y])
+    candidates = []
+    for i, a in enumerate(boundary):
+        b = boundary[(i + 1) % len(boundary)]
+        edge = LineString([a, b])
+        # Keep a candidate clear of the corners and evaluate the approach from the edge.
+        inner = LineString([edge.interpolate(0.22, normalized=True), edge.interpolate(0.78, normalized=True)])
+        normal = np.array([b[1] - a[1], a[0] - b[0]], dtype=float)
+        middle = inner.centroid
+        if normal @ (np.array([middle.x, middle.y]) - center) < 0:
+            normal *= -1
+        normal /= np.linalg.norm(normal)
+        for road, way_id, tags in roads:
+            if road.crosses(polygon) or road.within(polygon):
+                continue
+            gate, road_point = nearest_points(inner, road)
+            toward_road = np.array([road_point.x - gate.x, road_point.y - gate.y])
+            gap = float(np.linalg.norm(toward_road))
+            facing = float(normal @ toward_road / gap) if gap > 0.1 else 1
+            if gap > 180 or facing < 0.5:
+                continue
+            if gap > 0.1 and LineString([gate, road_point]).intersects(interior):
+                continue
+            side = max(ROAD_OUTWARD, key=lambda side: normal @ ROAD_OUTWARD[side])
+            candidates.append((gap + 20 * (1 - facing), {"status": "candidate", "source": ROAD_SOURCE,
+                "edge": [i + 1, (i + 1) % len(boundary) + 1], "side": side,
+                "point": [round(gate.x, 2), round(gate.y, 2)], "distance_m": round(gap, 1),
+                "road_point": [round(road_point.x, 2), round(road_point.y, 2)],
+                "road_name": tags.get("name"), "road_type": tags["highway"],
+                "road_url": f"https://www.openstreetmap.org/way/{way_id}"}))
+    return min(candidates, key=lambda candidate: candidate[0])[1] if candidates else {
+        "status": "none", "source": ROAD_SOURCE}
+
+
+def access(plot):
+    lons, lats = zip(*plot["lonlat"])
+    lat_pad = 0.0018
+    lon_pad = lat_pad / cos(radians(sum(lats) / len(lats)))
+    bounds = [min(lons) - lon_pad, min(lats) - lat_pad, max(lons) + lon_pad, max(lats) + lat_pad]
+    try:
+        response = httpx.get(ROAD_API, params={"bbox": ",".join(f"{value:.5f}" for value in bounds)},
+                             headers={"User-Agent": "eHashaa/0.1 (cadastral planning demo)"}, timeout=9)
+        response.raise_for_status()
+        roads = _road_lines(response.content, plot["metric_epsg"], plot["origin_m"])
+        return _gate_candidate(plot["boundary"], roads)
+    except (httpx.HTTPError, RasterioError, ElementTree.ParseError, ValueError):
+        return {"status": "unavailable", "source": ROAD_SOURCE}
+
+
+def site_context(plot):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        heights, roads = pool.submit(terrain, plot), pool.submit(access, plot)
+        return {"terrain": heights.result(), "access": roads.result()}

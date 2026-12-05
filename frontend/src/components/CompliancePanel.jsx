@@ -7,14 +7,14 @@ export default function CompliancePanel({ items, summary }) {
   return (
     <div className="compliance">
       <button className="link" onClick={() => setOpen(!open)}>
-        Норм дүрэм: ✅ {summary.passed} · ❌ {summary.failed} · ➖ {summary.not_checked} {open ? '▲' : '▼'}
+        {open ? 'Хураах' : 'Шалгалт дэлгэх'} · {summary.passed} хангасан, {summary.failed} зөрчилтэй
       </button>
       {open && (
         <table>
           <tbody>
             {items.map((c) => (
               <tr key={c.rule_id} className={c.status}>
-                <td title={STATUS_INFO[c.status].label}>{STATUS_INFO[c.status].icon}</td>
+                <td>{STATUS_INFO[c.status].label}</td>
                 <td>
                   <b>{c.rule_id}</b> {c.title}
                   <div className="src">{c.source}</div>

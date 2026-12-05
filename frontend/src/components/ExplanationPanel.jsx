@@ -17,7 +17,7 @@ export default function ExplanationPanel({ explanation, loading }) {
   return (
     <div className="explanation">
       <span className={`badge ${isAI ? 'ai' : 'template'}`}>
-        {isAI ? `🤖 ${AI_NAMES[explanation.source]} AI тайлбар (норм дүрэмд тулгуурласан)` : '📋 Template тайлбар (AI биш, дүрэмд суурилсан)'}
+        {isAI ? `${AI_NAMES[explanation.source]} тайлбар` : 'Дүрэмд суурилсан тайлбар'}
       </span>
       {loading && <span className="badge warn">AI тайлбар бичиж байна…</span>}
       <p>{explanation.text}</p>

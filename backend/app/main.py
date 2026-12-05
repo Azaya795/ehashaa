@@ -8,14 +8,15 @@ Then open http://localhost:8000/docs to try every endpoint in the browser.
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import ai_client, database, explainer, image_utils, rag
+from . import ai_client, cadastral, database, explainer, image_utils, rag
 from .compliance import check_compliance
-from .layout_generator import buildable_zones, generate_layouts
+from .entrances import plan_entrances
+from .layout_generator import available_sizes, buildable_zones, generate_layouts
 from .metrics import compute_metrics, rule_score
 from .ml import predictor
 from .plot_utils import PlotError, load_samples, normalize, plot_info, rectangle, to_polygon
-from .regulations import DOCS, RULES, TYPICAL_HOUSES_M2, Constraints
-from .schemas import AskRequest, GenerateRequest, GenerateResponse, PixelBoundaryRequest, RectangleRequest
+from .regulations import DOCS, RULES, TOILET_SOURCE_URL, TYPICAL_HOUSES_M2, Constraints
+from .schemas import AskRequest, CadastralRequest, FitRequest, GenerateRequest, GenerateResponse, PixelBoundaryRequest, RectangleRequest
 
 app = FastAPI(title="SmartPlot AI API", version="1.1")
 
@@ -27,7 +28,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-SIDE_MN = {"top": "дээд", "bottom": "доод", "left": "зүүн", "right": "баруун"}
+SIDE_MN = {"top": "хойд", "bottom": "өмнөд", "left": "баруун", "right": "зүүн"}
 
 
 @app.get("/api/health")
@@ -61,6 +62,22 @@ def plot_from_dimensions(req: RectangleRequest):
     return plot_info(rectangle(req.width, req.length))
 
 
+@app.post("/api/plots/coordinates")
+def plot_from_coordinates(req: CadastralRequest):
+    try:
+        return cadastral.coordinate_plot(req)
+    except PlotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/plots/site-context")
+def site_context(req: CadastralRequest):
+    try:
+        return cadastral.site_context(cadastral.coordinate_plot(req))
+    except PlotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/boundary/from-pixels")
 def boundary_from_pixels(req: PixelBoundaryRequest):
     """Image boundary (pixels) + calibration -> boundary in meters."""
@@ -87,6 +104,27 @@ async def boundary_detect(file: UploadFile = File(...)):
         raise HTTPException(status_code=422, detail=str(exc))
 
 
+def _frontage(req):
+    entrances = plan_entrances(req.boundary, req.street_side, req.gate_hint)
+    vehicle = next((gate for gate in entrances["gates"] if gate["kind"] == "vehicle"), None)
+    frontage = tuple(req.boundary[index - 1] for index in vehicle["edge"]) if vehicle else ()
+    cons = Constraints(mode=req.rules_mode, street_side=req.street_side, street_kind=req.street_kind,
+                       min_spacing=req.min_spacing, setback=req.setback,
+                       entrance_clearances=tuple(gate["clearance"] for gate in entrances["gates"]),
+                       frontage=frontage, vehicle_gate=tuple(vehicle["point"]) if vehicle else ())
+    return entrances, cons
+
+
+@app.post("/api/layouts/fit")
+def fit(req: FitRequest):
+    try:
+        entrances, cons = _frontage(req)
+        measurements = available_sizes(req.boundary, [item.model_dump() for item in req.objects], cons)
+        return {**measurements, "entrances": entrances, "toilet_source_url": TOILET_SOURCE_URL}
+    except PlotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @app.post("/api/layouts/generate", response_model=GenerateResponse)
 def generate(req: GenerateRequest, use_ai: bool = False):
     try:
@@ -94,8 +132,7 @@ def generate(req: GenerateRequest, use_ai: bool = False):
     except PlotError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
-    cons = Constraints(mode=req.rules_mode, street_side=req.street_side, street_kind=req.street_kind,
-                       min_spacing=req.min_spacing, setback=req.setback)
+    entrances, cons = _frontage(req)
     objects = [o.model_dump() for o in req.objects]
 
     # 1) GEOMETRY: generate alternatives (rule-based search, not ML)
@@ -123,13 +160,20 @@ def generate(req: GenerateRequest, use_ai: bool = False):
         layout["rank"] = rank
 
     assumptions = [
-        f"Газрын {SIDE_MN[req.street_side]} тал гудамжинд гарна; тэр талын хилийг улаан шугам гэж үзэв.",
+        f"Газрын {SIDE_MN[req.street_side]} тал гудамжинд гарна гэж үзэж, тэр талын хилээс барилгын зайг тооцов.",
         "Зургийн дээд тал хойд зүг гэж үзэв (нарны тал = доод тал).",
         "Хөршийн барилга, мод, барилгын өндрийн мэдээлэл байхгүй тул R10–R12-ыг шалгаагүй.",
         "R5 (6 м) нь байшингийн гараж руу харсан хананд цонх байна гэж үзсэн.",
     ]
     if req.rules_mode == "custom":
         assumptions.insert(0, "Хэрэглэгчийн өөрийн зайн тохиргоогоор үүсгэсэн; нормын шалгалтыг тусад нь харуулав.")
+    if any(item["type"] in {"ger", "greenhouse"} for item in objects):
+        assumptions.append("Гэр, хүлэмжид төлөвлөлтийн нөөц зай тооцсон. Тусгай нормативыг зураг төслөөр нягтална.")
+    if entrances["gates"]:
+        first, second = entrances["gates"][0]["edge"]
+        assumptions.append(f"Байгууламжийн байрлалыг орцтой {first}–{second} булангийн хилийн чиглэлтэй зэрэгцүүлэв.")
+        assumptions.append("Хаалгыг дотогш нээгдэхээр төлөвлөж, дотор нь зай үлдээсэн (UCS 1105B:2023, 18.7). "
+                           "Гудамжны өргөн, үзэгдэх орчин, гадаах замтай холбогдох боломжийг газар дээр нягтална.")
 
     # 4) EXPLANATION: Claude/Gemini (grounded in the norms) if asked, otherwise template
     context = {"street_side": req.street_side, "street_kind": req.street_kind, "rules_mode": req.rules_mode,
@@ -142,6 +186,7 @@ def generate(req: GenerateRequest, use_ai: bool = False):
         "street_side": req.street_side,
         "rules_mode": req.rules_mode,
         "buildable_zones": buildable_zones(req.boundary, cons),
+        "entrances": entrances,
         "assumptions": assumptions,
         "layouts": sorted(layouts, key=lambda l: l["rank"]),
         "overall": overall,

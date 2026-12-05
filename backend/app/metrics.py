@@ -11,30 +11,29 @@ from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from .plot_utils import street_and_side_lines, to_polygon
-from .regulations import Constraints
-
-BUILDING_TYPES = ("house", "garage")
-EPS = 1e-6
+from .regulations import BUILDINGS, Constraints
 TOL = 0.01  # 1 cm tolerance: coordinates are rounded to millimetres in the API
 
 
 def _south_open(house, plot, others):
     """Free distance in front of the house's SOUTH side (north is up, so south = +y)."""
-    min_x, _, max_x, max_y = house.bounds
-    cx = (min_x + max_x) / 2
-    ray = LineString([(cx, max_y), (cx, max_y + 10_000)])
-    hit = ray.intersection(plot.boundary)
-    fence = min((p.y for p in getattr(hit, "geoms", [hit]) if not p.is_empty and p.y > max_y - EPS),
-                default=max_y) - max_y
-    blocking = [g.bounds[1] - max_y for g in others
-                if g.bounds[1] >= max_y - EPS and g.bounds[0] < max_x and g.bounds[2] > min_x]
-    return max(0.0, min([fence] + blocking))
+    center = house.centroid
+    far_south = max(house.bounds[3], plot.bounds[3]) + 1
+    centerline = LineString([center, (center.x, far_south)])
+    south_wall = centerline.intersection(house).bounds[3]
+    ray = LineString([(center.x, south_wall), (center.x, far_south)])
+    fence = ray.intersection(plot.boundary)
+    if fence.is_empty:
+        return 0.0
+    obstructions = [ray.intersection(geom) for geom in others]
+    end = min([fence.bounds[1], *(hit.bounds[1] for hit in obstructions if not hit.is_empty)])
+    return max(0.0, end - south_wall)
 
 
 def compute_metrics(boundary, objects, cons: Constraints):
     plot = to_polygon(boundary)
     land = plot.area
-    street_lines, side_lines = street_and_side_lines(plot, cons.street_side)
+    street_lines, side_lines = street_and_side_lines(plot, cons.street_side, cons.frontage)
 
     placed = [o for o in objects if o["placed"]]
     geoms = [(o["type"], Polygon(o["polygon"])) for o in placed]
@@ -64,18 +63,20 @@ def compute_metrics(boundary, objects, cons: Constraints):
         return round(g.distance(lines), 2) if g is not None and not lines.is_empty else None
 
     house, garage, parking = first("house"), first("garage"), first("parking")
+    toilet = first("toilet")
+    dwellings = [g for t, g in geoms if t in ("house", "ger")]
     requested = len(objects)
     sun_blockers = [g for t, g in geoms if t in ("garage", "parking") or (t == "house" and g is not house)]
 
     m = {
         "land_area": round(land, 2),
-        "building_area": round(area_of(BUILDING_TYPES), 2),
+        "building_area": round(area_of(BUILDINGS), 2),
         "parking_area": round(area_of(("parking",)), 2),
         "green_area": round(area_of(("green",)), 2),
         "occupied_area": round(occupied, 2),
         "open_area": round(land - occupied, 2),
         "utilization_pct": round(100 * occupied / land, 1),
-        "building_coverage_pct": round(100 * area_of(BUILDING_TYPES) / land, 1),
+        "building_coverage_pct": round(100 * area_of(BUILDINGS) / land, 1),
         "green_pct": round(100 * area_of(("green",)) / land, 1),
         "open_area_pct": round(100 * (land - occupied) / land, 1),
         "requested_count": requested,
@@ -91,6 +92,7 @@ def compute_metrics(boundary, objects, cons: Constraints):
         "garage_to_neighbor_m": dist(garage, side_lines),
         "garage_to_house_m": round(garage.distance(house), 2) if garage is not None and house is not None else None,
         "parking_to_street_m": dist(parking, street_lines),
+        "toilet_to_dwelling_m": round(min(toilet.distance(g) for g in dwellings), 2) if toilet is not None and dwellings else None,
         "house_south_open_m": round(_south_open(house, plot, sun_blockers), 2) if house is not None else None,
     }
     m["is_valid"] = overlap_count == 0 and boundary_violations == 0 and spacing_violations == 0

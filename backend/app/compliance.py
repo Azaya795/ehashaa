@@ -8,7 +8,7 @@ actually has, and one of four statuses:
   info         - measured and shown, but the norm gives no exact number
   not_checked  - we do not have the data (e.g. neighbour buildings, trees)
 """
-from .regulations import RULES, Constraints
+from .regulations import RULES, TOILET_DWELLING_DISTANCE, Constraints
 
 
 def _item(rule_id, status, requirement, actual):
@@ -65,6 +65,17 @@ def check_compliance(m, objects, street_kind="street"):
     items.append(_item("R10", "not_checked", "≥3 мод, хананаас 5 м", "Мод төлөвлөөгүй"))
     items.append(_item("R11", "not_checked", "≥ 6 м", "Хөршийн барилгын мэдээлэл байхгүй"))
     items.append(_item("R12", "not_checked", "≤ 10 м / ≤ 4.8 м", "2D загварт өндөр байхгүй"))
+
+    if "toilet" in asked:
+        distance = m["toilet_to_dwelling_m"]
+        if distance is None:
+            status = "fail" if "toilet" not in types else "not_checked"
+            detail = "Жорлон байрлаагүй" if status == "fail" else "Газарт байршуулсан сууцны мэдээлэл алга"
+            items.append(_item("R13", status, f"≥ {TOILET_DWELLING_DISTANCE:g} м", detail))
+        else:
+            items.append(_min_check("R13", distance, TOILET_DWELLING_DISTANCE, "Жорлон", True))
+        items.append(_item("R14", "not_checked", "Хөршийн барилга, усны цэг, үерийн усны урсац, ноёлох салхи, хөрс",
+                           "Талбай болон хөрш газрын нөхцөлийг газар дээр нь нягтална."))
 
     summary = {s: sum(1 for i in items if i["status"] == s) for s in ("pass", "fail", "info", "not_checked")}
     return items, {"passed": summary["pass"], "failed": summary["fail"],

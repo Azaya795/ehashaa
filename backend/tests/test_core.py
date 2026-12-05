@@ -1,12 +1,15 @@
 """
 Automatic tests. Run from the backend folder:   pytest -q
 """
+from math import atan2, cos, hypot, radians, sin
+
 import pytest
 from fastapi.testclient import TestClient
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 
 from app import ai_client, database, rag
 from app.compliance import check_compliance
+from app.entrances import plan_entrances
 from app.image_utils import meters_per_pixel, pixels_to_meters
 from app.layout_generator import generate_layouts
 from app.main import app
@@ -113,6 +116,109 @@ def test_api_generate_with_norms():
     for l in data["layouts"]:
         assert l["explanation"]["source"] == "template"
         assert {c["rule_id"] for c in l["compliance"]} >= {"R1", "R6", "R7"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_gates_follow_frontage_and_keep_separate_approaches(reverse):
+    plot = rectangle(22, 30)
+    if reverse:
+        plot.reverse()
+    result = plan_entrances(plot, "bottom", [5, 30])
+    assert result["status"] == "placed"
+    gates = {gate["kind"]: gate for gate in result["gates"]}
+    assert gates["vehicle"]["point"] == pytest.approx([5, 30])
+    for kind, width in [("vehicle", 3.5), ("pedestrian", 1.0)]:
+        gate = gates[kind]
+        opening = LineString([gate["start"], gate["end"]])
+        assert opening.length == pytest.approx(width, abs=0.002)
+        assert to_polygon(plot).boundary.covers(opening)
+        assert to_polygon(plot).covers(Polygon(gate["clearance"]))
+    assert Polygon(gates["vehicle"]["clearance"]).disjoint(Polygon(gates["pedestrian"]["clearance"]))
+
+
+def test_gates_require_an_approach_inside_the_plot():
+    result = plan_entrances(rectangle(20, 2), "top")
+    assert result["status"] == "short_frontage"
+    assert result["gates"] == []
+
+
+def test_unanchored_gate_prefers_the_street_frontage_over_the_short_corner():
+    plot = [[0, 0], [28, 0], [38, 40], [36, 48], [1, 48]]
+    result = plan_entrances(plot, "right")
+    assert {tuple(gate["edge"]) for gate in result["gates"]} == {(2, 3)}
+
+
+def test_layouts_align_to_the_slanted_gate_edge_and_keep_the_cadastral_polygon():
+    angle = radians(17)
+    plot = [[round(x * cos(angle) - y * sin(angle), 3), round(x * sin(angle) + y * cos(angle), 3)]
+            for x, y in [(0, 0), (28, 0), (28, 34), (24, 38), (0, 38)]]
+    body = {"boundary": plot, "street_side": "top", "objects": OBJECTS}
+    response = client.post("/api/layouts/generate", json=body)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["boundary"] == plot
+    gate = next(gate for gate in data["entrances"]["gates"] if gate["kind"] == "vehicle")
+    assert gate["edge"] == [1, 2]
+    x, y = plot[1]
+    bearing = atan2(y, x)
+    approaches = [Polygon(gate["clearance"]) for gate in data["entrances"]["gates"]]
+    for layout in data["layouts"]:
+        metrics = layout["metrics"]
+        assert metrics["is_valid"]
+        assert metrics["placed_count"] == len(OBJECTS)
+        assert metrics["house_to_street_m"] >= 4.99
+        for obj in layout["objects"]:
+            polygon = Polygon(obj["polygon"])
+            assert all(polygon.intersection(approach).area < .01 for approach in approaches)
+            a, b = obj["polygon"][:2]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            assert abs(sin(2 * (atan2(dy, dx) - bearing))) < 2e-3
+            assert abs(sin(2 * (radians(obj["rotation_deg"]) - bearing))) < 2e-3
+            if obj["type"] == "house":
+                assert min(abs(hypot(dx, dy) - dimension) for dimension in (obj["width"], obj["length"])) < .01
+
+
+@pytest.mark.parametrize("side", ["bottom", "right", "left"])
+def test_ger_prefers_north_with_side_or_southern_street(side):
+    ger = {"type": "ger", "width": 5, "length": 5}
+    for layout in generate_layouts(rectangle(25, 35), [ger], Constraints(street_side=side)):
+        assert Polygon(layout["objects"][0]["polygon"]).centroid.y <= 6
+
+
+def test_optional_toilet_respects_dwellings_and_keeps_external_rules_unverified():
+    payload = {"boundary": rectangle(32, 36), "street_side": "bottom", "objects": [
+        {"type": "house", "width": 8, "length": 8}, {"type": "ger", "width": 5, "length": 5},
+    ]}
+    result = client.post("/api/layouts/generate", json=payload).json()
+    assert all("R13" not in {item["rule_id"] for item in layout["compliance"]} for layout in result["layouts"])
+
+    payload["objects"].append({"type": "toilet", "width": 1.2, "length": 1.5})
+    result = client.post("/api/layouts/generate", json=payload).json()
+    for layout in result["layouts"]:
+        objects = {item["type"]: Polygon(item["polygon"]) for item in layout["objects"]}
+        toilet = objects["toilet"]
+        assert min(toilet.distance(objects[kind]) for kind in ("house", "ger")) >= 8 - .002
+        assert all(obj.intersection(Polygon(gate["clearance"])).area < 1e-6
+                   for obj in objects.values() for gate in result["entrances"]["gates"])
+        statuses = {item["rule_id"]: item["status"] for item in layout["compliance"]}
+        assert statuses["R13"] == "pass"
+        assert statuses["R14"] == "not_checked"
+
+
+def test_fit_options_depend_on_shape_and_commit_to_a_joint_layout():
+    large = client.post("/api/layouts/fit", json={"boundary": rectangle(25, 32)}).json()
+    narrow = client.post("/api/layouts/fit", json={"boundary": rectangle(8, 100)}).json()
+    assert large["land_area"] == narrow["land_area"] == 800
+    assert large["building_cap_m2"] == large["green_min_m2"] == 240
+    assert large["options"]["house"][-1]["area_m2"] == 130
+    assert narrow["options"]["house"] == []
+
+    payload = {"boundary": rectangle(25, 32), "objects": [OBJECTS[1], OBJECTS[2]]}
+    sizes = client.post("/api/layouts/fit", json=payload).json()
+    house_size = sizes["options"]["house"][-1]
+    payload["objects"].append({"type": "house", **house_size})
+    result = client.post("/api/layouts/generate", json=payload).json()
+    assert any(all(obj["placed"] for obj in layout["objects"]) for layout in result["layouts"])
 
 
 def test_api_ai_failure_falls_back_to_template(monkeypatch):

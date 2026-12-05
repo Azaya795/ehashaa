@@ -1,16 +1,29 @@
 // Shared constants used by several components.
 export const TYPE_INFO = {
-  house: { label: 'Байшин', color: '#e07a5f' },
-  garage: { label: 'Гараж', color: '#8d99ae' },
-  parking: { label: 'Зогсоол', color: '#f2cc8f' },
-  green: { label: 'Ногоон', color: '#81b29a' },
+  house: { label: 'Байшин', color: '#c48466' },
+  garage: { label: 'Гараж', color: '#8c9b97' },
+  parking: { label: 'Зогсоол', color: '#d5c5a5' },
+  green: { label: 'Ногоон талбай', color: '#a0b07b' },
+  ger: { label: 'Гэр', color: '#d9c5a8' },
+  greenhouse: { label: 'Хүлэмж', color: '#7dada4' },
+  toilet: { label: 'Модон жорлон', color: '#91664c' },
 }
+
+export const GATE_INFO = {
+  vehicle: { label: 'Машины гол хаалга', color: '#295749' },
+  pedestrian: { label: 'Явган хүний хаалга', color: '#a87732' },
+}
+
+export const TOILET_APRON = .5
 
 export const DEFAULT_OBJECTS = [
   { type: 'house', enabled: true, width: 10, length: 12 },
   { type: 'garage', enabled: true, width: 4, length: 6 },
   { type: 'parking', enabled: true, width: 5, length: 5 },
   { type: 'green', enabled: true, width: 8, length: 8 },
+  { type: 'ger', enabled: false, width: 5, length: 5 },
+  { type: 'greenhouse', enabled: false, width: 3, length: 6 },
+  { type: 'toilet', enabled: false, width: 1.2, length: 1.5 },
 ]
 
 export const AI_NAMES = { claude: 'Claude', gemini: 'Gemini' }
@@ -22,18 +35,9 @@ export const STREET_SIDES = [
   { value: 'right', label: 'Баруун' },
 ]
 
-// Typical house footprints from UCS 1101C reference designs (50-130 m²).
-export const HOUSE_PRESETS = [
-  { label: '50 м²', width: 8, length: 6.3 },
-  { label: '60 м²', width: 8, length: 7.5 },
-  { label: '80 м²', width: 10, length: 8 },
-  { label: '100 м²', width: 10, length: 10 },
-  { label: '130 м²', width: 13, length: 10 },
-]
-
 export const STATUS_INFO = {
-  pass: { icon: '✅', label: 'Хангасан' },
-  fail: { icon: '❌', label: 'Зөрчилтэй' },
-  info: { icon: 'ℹ️', label: 'Мэдээлэл' },
-  not_checked: { icon: '➖', label: 'Шалгаагүй' },
+  pass: { label: 'Хангасан' },
+  fail: { label: 'Зөрчилтэй' },
+  info: { label: 'Мэдээлэл' },
+  not_checked: { label: 'Шалгаагүй' },
 }

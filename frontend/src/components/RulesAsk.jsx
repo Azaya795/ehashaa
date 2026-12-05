@@ -46,7 +46,7 @@ export default function RulesAsk() {
         <div className="answer">
           {result.answer ? (
             <>
-              <span className="badge ai">🤖 {AI_NAMES[result.source]} · зөвхөн доорх эх сурвалжаас</span>
+              <span className="badge ai">{AI_NAMES[result.source]} · Эх сурвалжтай хариулт</span>
               <p className="pre">{result.answer}</p>
             </>
           ) : (

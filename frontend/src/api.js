@@ -27,12 +27,15 @@ export const api = {
   health: () => request('/api/health'),
   samples: () => request('/api/samples'),
   rectangle: (width, length) => request('/api/plots/rectangle', json({ width, length })),
+  coordinates: (body) => request('/api/plots/coordinates', json(body)),
+  siteContext: (body) => request('/api/plots/site-context', json(body)),
   fromPixels: (body) => request('/api/boundary/from-pixels', json(body)),
   detect: (file) => {
     const form = new FormData()
     form.append('file', file)
     return request('/api/boundary/detect', { method: 'POST', body: form })
   },
+  fit: (body, signal) => request('/api/layouts/fit', { ...json(body), signal }),
   generate: (body, useAI) => request(`/api/layouts/generate?use_ai=${useAI}`, json(body)),
   explain: (result) => request('/api/layouts/explain', json(result)),
   rules: () => request('/api/rules'),

@@ -1,9 +1,9 @@
 // Side-by-side comparison of all layout alternatives.
 const ROWS = [
   ['Эрэмбэ', (l) => `#${l.rank}`],
-  ['ML оноо (1–5)', (l) => (l.ml_score ?? '— (model байхгүй)')],
+  ['Сургасан загварын оноо (1–5)', (l) => (l.ml_score ?? '—')],
   ['Дүрмийн оноо (0–100)', (l) => l.rule_score],
-  ['Норм дүрэм (✅ / ❌)', (l) => `${l.compliance_summary.passed} / ${l.compliance_summary.failed}`],
+  ['Норм дүрэм (хангасан / зөрчилтэй)', (l) => `${l.compliance_summary.passed} / ${l.compliance_summary.failed}`],
   ['Багтсан объект', (l) => `${l.metrics.placed_count} / ${l.metrics.requested_count}`],
   ['Барилгын талбай (м²)', (l) => l.metrics.building_area],
   ['Зогсоолын талбай (м²)', (l) => l.metrics.parking_area],
@@ -21,7 +21,7 @@ const ROWS = [
   ['Байшингийн өмнө тал чөлөөтэй (м)', (l) => l.metrics.house_south_open_m ?? '—'],
   ['Гараж ↔ байшин (м)', (l) => l.metrics.garage_to_house_m ?? '—'],
   ['Зогсоол ↔ гудамж (м)', (l) => l.metrics.parking_to_street_m ?? '—'],
-  ['Хүчинтэй эсэх', (l) => (l.metrics.is_valid ? '✅ Тийм' : '❌ Үгүй')],
+  ['Хилийн болон зайн шалгалт', (l) => (l.metrics.is_valid ? 'Хангасан' : 'Зөрчилтэй')],
 ]
 
 export default function ResultsTable({ layouts }) {
