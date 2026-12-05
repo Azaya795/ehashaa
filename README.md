@@ -97,7 +97,7 @@ Key байхгүй, кредит дууссан, интернэтгүй зэрэ
 Claude-ийн тайлбар **structured outputs** (JSON schema)-аар ирдэг тул хариу үргэлж зөв JSON байна. Хурдан харагдуулахын тулд UI эхлээд layout + template тайлбарыг (<1 сек) харуулж, дараа нь `/api/layouts/explain`-ээр Claude-ийн тайлбарыг (~30 сек) авч солино.
 
 ## 6.1 Норм дүрмийн сан (durem PDF)
-`durem/` хавтсанд норм дүрмийн PDF-үүдийг хийнэ (том файл тул git-д **ороогүй**). Хайлтын индексийг нэг удаа үүсгэнэ:
+`durem/` хавтсанд норм дүрмийн PDF-үүд байна (~72MB, git-д орсон). Хайлтын индексийг нэг удаа үүсгэнэ:
 ```bash
 cd backend && source .venv/bin/activate
 python -m app.rag build      # → data/regulations/chunks.jsonl
