@@ -1,0 +1,37 @@
+// All calls to the FastAPI backend live in this one file.
+const BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+
+async function request(path, options = {}) {
+  let res
+  try {
+    res = await fetch(BASE + path, options)
+  } catch {
+    throw new Error(`Backend-д холбогдож чадсангүй (${BASE}). Backend ажиллаж байгаа эсэхийг шалгана уу.`)
+  }
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const d = data.detail
+    const msg = Array.isArray(d) ? d.map((e) => `${e.loc?.slice(1).join('.')}: ${e.msg}`).join('; ') : d
+    throw new Error(msg || `Алдаа: HTTP ${res.status}`)
+  }
+  return data
+}
+
+const json = (body) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+})
+
+export const api = {
+  health: () => request('/api/health'),
+  samples: () => request('/api/samples'),
+  rectangle: (width, length) => request('/api/plots/rectangle', json({ width, length })),
+  fromPixels: (body) => request('/api/boundary/from-pixels', json(body)),
+  detect: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request('/api/boundary/detect', { method: 'POST', body: form })
+  },
+  generate: (body, useGemini) => request(`/api/layouts/generate?use_gemini=${useGemini}`, json(body)),
+}

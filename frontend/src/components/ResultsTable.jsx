@@ -1,0 +1,48 @@
+// Side-by-side comparison of all layout alternatives.
+const ROWS = [
+  ['Эрэмбэ', (l) => `#${l.rank}`],
+  ['ML оноо (1–5)', (l) => (l.ml_score ?? '— (model байхгүй)')],
+  ['Дүрмийн оноо (0–100)', (l) => l.rule_score],
+  ['Багтсан объект', (l) => `${l.metrics.placed_count} / ${l.metrics.requested_count}`],
+  ['Барилгын талбай (м²)', (l) => l.metrics.building_area],
+  ['Зогсоолын талбай (м²)', (l) => l.metrics.parking_area],
+  ['Ногоон талбай (м²)', (l) => l.metrics.green_area],
+  ['Сул талбай (м²)', (l) => l.metrics.open_area],
+  ['Газар ашиглалт (%)', (l) => l.metrics.utilization_pct],
+  ['Барилгын эзлэх хувь (%)', (l) => l.metrics.building_coverage_pct],
+  ['Ногоон (%)', (l) => l.metrics.green_pct],
+  ['Давхцал', (l) => l.metrics.overlap_count],
+  ['Хилээс гарсан', (l) => l.metrics.boundary_violations],
+  ['Зайн дүрмийн зөрчил', (l) => l.metrics.spacing_violations],
+  ['Хамгийн бага зай (м)', (l) => l.metrics.min_gap_m ?? '—'],
+  ['Гараж ↔ байшин (м)', (l) => l.metrics.garage_to_house_m ?? '—'],
+  ['Зогсоол ↔ гудамж (м)', (l) => l.metrics.parking_to_street_m ?? '—'],
+  ['Хүчинтэй эсэх', (l) => (l.metrics.is_valid ? '✅ Тийм' : '❌ Үгүй')],
+]
+
+export default function ResultsTable({ layouts }) {
+  return (
+    <div className="table-wrap">
+      <table className="results-table">
+        <thead>
+          <tr>
+            <th>Үзүүлэлт</th>
+            {layouts.map((l) => (
+              <th key={l.id} className={l.rank === 1 ? 'best' : ''}>Хувилбар {l.id}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {ROWS.map(([label, get]) => (
+            <tr key={label}>
+              <td>{label}</td>
+              {layouts.map((l) => (
+                <td key={l.id} className={l.rank === 1 ? 'best' : ''}>{get(l)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}

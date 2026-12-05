@@ -1,0 +1,15 @@
+fastapi
+uvicorn[standard]
+pydantic
+python-multipart
+python-dotenv
+shapely
+numpy
+pandas
+scikit-learn
+joblib
+matplotlib
+opencv-python-headless
+google-genai
+pytest
+httpx
