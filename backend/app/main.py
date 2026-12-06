@@ -21,10 +21,15 @@ from .schemas import AskRequest, CadastralRequest, FitRequest, GenerateRequest, 
 
 app = FastAPI(title="SmartPlot AI API", version="1.1")
 
-# Allow the React dev server to call this API (fixes "CORS" errors).
+
+# Allow local and deployed frontend to access the API.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "https://ehashaa.vercel.app",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
