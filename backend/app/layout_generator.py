@@ -18,13 +18,15 @@ import random
 import numpy as np
 import shapely
 from shapely.affinity import affine_transform
-from shapely.geometry import Polygon, box
-from shapely.ops import unary_union
+from shapely.geometry import LineString, Polygon, box
+from shapely.ops import split, unary_union
 
+from .infrastructure import with_water_storage
 from .plot_utils import SIDE_VECTORS, street_and_side_lines, to_polygon
-from .regulations import BUILDINGS, TOILET_APRON_M, Constraints
+from .regulations import BUILDINGS, PLAY_USES, TOILET_APRON_M, Constraints
 
-PLACE_ORDER = {"house": 0, "ger": 1, "toilet": 2, "garage": 3, "greenhouse": 4, "parking": 5, "green": 6}
+PLACE_ORDER = {kind: i for i, kind in enumerate(("house", "ger", "toilet", "garage", "greenhouse", "parking",
+                                                  "green", "garden", "tank", "waste", "playground", "basketball"))}
 
 SIZE_CATALOG = {
     "house": ((8, 6.3), (8, 7.5), (10, 8), (10, 10), (13, 10)),
@@ -34,6 +36,10 @@ SIZE_CATALOG = {
     "greenhouse": ((2, 4), (3, 6), (4, 8)),
     "toilet": ((1.2, 1.5), (1.5, 1.8), (1.8, 2)),
     "green": ((4, 5), (6, 7), (8, 8), (10, 10), (12, 15)),
+    "garden": ((3, 4), (4, 6), (6, 8), (8, 10), (10, 14)),
+    "waste": ((1.5, 1.5), (2, 2)),
+    "playground": ((4, 5), (5, 6)),
+    "basketball": ((7, 9), (9, 12)),
 }
 
 STRATEGIES = [
@@ -75,11 +81,11 @@ def _zone(poly, street_lines, side_lines, d_street, d_side, clearances=None):
     return zone
 
 
-def _candidates(zone, w, l, step):
+def _candidates(zone, w, l, step, rotate=True, anchors=()):
     """All w x l rectangles (and rotated) on a grid inside the zone's bounding box."""
     min_x, min_y, max_x, max_y = zone.bounds
     out = []
-    sizes = [(w, l)] if abs(w - l) < 1e-9 else [(w, l), (l, w)]
+    sizes = [(w, l)] if not rotate or abs(w - l) < 1e-9 else [(w, l), (l, w)]
     for cw, cl in sizes:
         if cw > max_x - min_x + 1e-9 or cl > max_y - min_y + 1e-9:
             continue
@@ -88,7 +94,8 @@ def _candidates(zone, w, l, step):
         snap = zone.simplify(0.1)
         vx, vy = np.asarray(snap.exterior.coords if snap.geom_type == "Polygon" else
                             [c for g in getattr(snap, "geoms", []) for c in g.exterior.coords] or [(min_x, min_y)]).T
-        xs = np.concatenate([np.arange(min_x, max_x - cw + 1e-9, step), [max_x - cw], vx, vx - cw])
+        xs = np.concatenate([np.arange(min_x, max_x - cw + 1e-9, step), [max_x - cw], vx, vx - cw,
+                             [anchor - cw / 2 for anchor in anchors]])
         ys = np.concatenate([np.arange(min_y, max_y - cl + 1e-9, step), [max_y - cl], vy, vy - cl])
         xs = np.unique(np.round(xs[(xs >= min_x - 1e-9) & (xs <= max_x - cw + 1e-9)], 2))
         ys = np.unique(np.round(ys[(ys >= min_y - 1e-9) & (ys <= max_y - cl + 1e-9)], 2))
@@ -105,6 +112,9 @@ def _fit_mask(boxes, zone, placed, kind, cons):
         if not ok.any():
             break
         gap = cons.pair_gap(kind, p["type"])
+        if p.get("drive") is not None:
+            drive = p["drive"].buffer(1) if kind in PLAY_USES else p["drive"]
+            ok &= ~shapely.intersects(apron, drive) | shapely.touches(apron, drive)
         ok &= shapely.distance(boxes, p["geom"]) >= gap - 1e-6
         if kind == "toilet" or p["type"] == "toilet":
             occupied = p["geom"].buffer(TOILET_APRON_M, join_style="mitre") if p["type"] == "toilet" else p["geom"]
@@ -148,6 +158,16 @@ def _costs(strategy, kind, boxes, cx, cy, frame, placed, align):
                  "garage": lambda: sx + 2 * near("house"),
                  "parking": lambda: sx + ny,
                  "green": lambda: -sx}
+    if kind == "waste":
+        return ny + (abs(cx - frame.gate_x) / W if frame.gate_x is not None else .2 * abs(nx - .5))
+    if kind == "playground":
+        return near("house") + .35 * near("ger") - .4 * near("parking") + .1 * abs(nx - .5)
+    if kind == "basketball":
+        return -near("house") - .5 * near("ger") + .1 * abs(nx - .5)
+    if kind == "garden":
+        return near("greenhouse") + near("green") - .25 * (cx * frame.sin + cy * frame.cos - frame.north_y) / frame.height
+    if kind == "tank":
+        return near("garden") + near("greenhouse") + .4 * ny
     position_kind = "green" if kind == "greenhouse" else kind
     cost = table[position_kind]()
     if frame.gate_x is not None and kind in ("garage", "parking"):
@@ -155,18 +175,37 @@ def _costs(strategy, kind, boxes, cx, cy, frame, placed, align):
     return cost
 
 
-def _best_position(kind, w, l, zone, placed, frame, strategy, align):
+def _best_position(kind, w, l, zone, placed, frame, strategy, align, vehicles=None):
     best = None
     placed = [p for p in placed if p["geom"] is not None]
-    for boxes, cx, cy in _candidates(zone, w, l, frame.step):
+    if vehicles and frame.gate_x is None:
+        return None, None
+    for boxes, cx, cy in _candidates(zone, w, l, frame.step, rotate=not vehicles,
+                                     anchors=(frame.gate_x,) if vehicles else ()):
         ok = _fit_mask(boxes, zone, placed, kind, frame.cons)
+        drives = None
+        if vehicles:
+            entrance_x, entrance_y = frame.gate_x, frame.gate_y
+            front = cy - l / 2
+            # Keep a straight entrance and a shared manoeuvring aisle for side-by-side bays.
+            depth = 5.5 if vehicles > 1 else 0
+            apron = shapely.box(cx - w / 2, front - depth, cx + w / 2, front) if depth else None
+            drive_left, drive_right = entrance_x - 1.25, entrance_x + 1.25
+            ok &= (front > entrance_y + depth + .15) & (cx - w / 2 <= drive_left + .015) & (cx + w / 2 >= drive_right - .015)
+            drives = shapely.box(drive_left, entrance_y + .03, drive_right, front)
+            if apron is not None:
+                drives = shapely.union(drives, apron)
+            ok &= shapely.covers(frame.tolerant_plot, drives)
+            for item in placed:
+                occupied = item["geom"].buffer(TOILET_APRON_M, join_style="mitre") if item["type"] == "toilet" else item["geom"]
+                ok &= ~shapely.intersects(drives, occupied) | shapely.touches(drives, occupied)
         if not ok.any():
             continue
         cost = np.where(ok, _costs(strategy, kind, boxes, cx, cy, frame, placed, align), np.inf)
         i = int(np.argmin(cost))
         if best is None or cost[i] < best[0]:
-            best = (cost[i], boxes[i])
-    return None if best is None else best[1]
+            best = (cost[i], boxes[i], drives[i] if drives is not None else None)
+    return (None, None) if best is None else best[1:]
 
 
 class _Frame:
@@ -181,17 +220,30 @@ class _Frame:
         to_frame = [cos, sin, -sin, cos, 0, 0]
         self.from_frame = [cos, -sin, sin, cos, 0, 0]
         self.poly = affine_transform(plot, to_frame)
+        self.tolerant_plot = self.poly.buffer(.015)
         street, side = affine_transform(street, to_frame), affine_transform(side, to_frame)
         self.north_y = plot.bounds[1]
         self.height = plot.bounds[3] - self.north_y
         self.gate_x = cons.vehicle_gate[0] * cos + cons.vehicle_gate[1] * sin if cons.vehicle_gate else None
+        self.gate_y = -cons.vehicle_gate[0] * sin + cons.vehicle_gate[1] * cos if cons.vehicle_gate else None
         clearances = None
         if cons.entrance_clearances:
             clearances = unary_union([
                 affine_transform(Polygon(points), to_frame)
                 for points in cons.entrance_clearances
             ])
-        self.zones = {t: _zone(self.poly, street, side, *cons.edge[t], clearances=clearances) for t in PLACE_ORDER}
+        red_line = affine_transform(LineString(cons.red_line), to_frame) if cons.red_line else None
+        inland = self.poly
+        if red_line is not None:
+            pieces = list(split(self.poly, red_line).geoms)
+            if len(pieces) > 1:
+                a, b = sorted(red_line.coords)
+                inland = unary_union([piece for piece in pieces if
+                    (b[0] - a[0]) * (piece.representative_point().y - a[1])
+                    > (b[1] - a[1]) * (piece.representative_point().x - a[0])])
+        self.zones = {kind: _zone(inland,
+                                 red_line if red_line is not None and kind in BUILDINGS else street,
+                                 side, *cons.edge[kind], clearances=clearances) for kind in PLACE_ORDER}
         b = self.poly.bounds
         self.step = max(0.5, max(b[2] - b[0], b[3] - b[1]) / 50)
 
@@ -215,6 +267,8 @@ def _output(obj, geom=None, note="", size=None, frame=None):
     if geom is not None:
         bx = geom.bounds
         angle = frame.display_angle(obj["type"])
+        if obj["type"] == "basketball":
+            angle = frame.angle + (math.pi / 2 if bx[2] - bx[0] > bx[3] - bx[1] else 0)
         display_width = bx[2] - bx[0] if abs(math.cos(angle - frame.angle)) > .5 else bx[3] - bx[1]
         rotated = abs(w - l) > 1e-9 and abs(display_width - w) > 1e-6
         geom = frame.back(geom)
@@ -227,6 +281,7 @@ def _output(obj, geom=None, note="", size=None, frame=None):
         "rotated": rotated,
         "rotation_deg": round(math.degrees(angle), 5),
         "note": note,
+        **{key: obj[key] for key in ("vehicles", "suggested") if key in obj},
     }
 
 
@@ -236,13 +291,22 @@ def _place_all(frame, objects, strategy, align, green_early):
     if green_early:
         ordered = ordered[:1] + [o for o in ordered[1:] if o["type"] == "green"] + \
                   [o for o in ordered[1:] if o["type"] != "green"]
+    ordered.sort(key=lambda obj: not bool(obj.get("vehicles")))
     placed = []
     for obj in ordered:
-        zone = frame.zones[obj["type"]]
-        geom = None
-        if zone is not None:
-            geom = _best_position(obj["type"], obj["width"], obj["length"], zone, placed, frame, strategy, align)
-        placed.append({"type": obj["type"], "obj": obj, "geom": geom})
+        kind = obj["type"]
+        zone = frame.zones[kind]
+        geom = drive = None
+        note = ""
+        if kind in PLAY_USES:
+            min_w, min_l = SIZE_CATALOG[kind][0]
+            w, l = sorted((obj["width"], obj["length"]))
+            if w < min_w or l < min_l:
+                note = f"Тоглох бүсэд хамгийн багадаа {min_w:g} × {min_l:g} м жишиг зай хэрэгтэй."
+        if zone is not None and not note:
+            geom, drive = _best_position(kind, obj["width"], obj["length"], zone, placed, frame,
+                                         strategy, align, obj.get("vehicles"))
+        placed.append({"type": kind, "obj": obj, "geom": geom, "drive": drive, "note": note})
     return placed
 
 
@@ -263,7 +327,7 @@ def _grow_green(frame, placed, strategy, align):
         for aspect in (gw / gl, 1.0, 1.5, 1 / 1.5, 2.0, 0.5):
             w = math.sqrt(area * aspect)
             l = area / w
-            geom = _best_position("green", w, l, zone, others, frame, strategy, align)
+            geom, _ = _best_position("green", w, l, zone, others, frame, strategy, align)
             if geom is not None:
                 bx = geom.bounds
                 item["geom"], item["size"] = geom, (bx[2] - bx[0], bx[3] - bx[1])
@@ -277,7 +341,19 @@ def _grow_green(frame, placed, strategy, align):
 VARIANTS = [(0.5, False), (0.0, False), (1.0, False), (0.5, True), (0.0, True), (1.0, True)]
 
 
-def generate_one(boundary, objects, strategy, cons: Constraints):
+def _suggest_open_space(frame, placed, strategy, align, excluded):
+    requested = {item["type"] for item in placed}
+    for kind in ("waste", "playground", "basketball"):
+        if kind in requested or kind in excluded:
+            continue
+        zone = frame.zones[kind]
+        width, length = SIZE_CATALOG[kind][0]
+        geom = _best_position(kind, width, length, zone, placed, frame, strategy, align)[0] if zone is not None else None
+        placed.append({"type": kind, "geom": geom,
+                       "obj": {"type": kind, "width": width, "length": length, "suggested": True}})
+
+
+def generate_one(boundary, objects, strategy, cons: Constraints, fill_open_space=False, exclude_suggestions=()):
     frame = _Frame(boundary, cons)
     best = None
     for align, green_early in VARIANTS:
@@ -291,22 +367,30 @@ def generate_one(boundary, objects, strategy, cons: Constraints):
     if cons.mode == "standard":
         _grow_green(frame, placed, strategy, align)
 
+    # Use leftover space only after accommodating the requested uses and growing the lawn.
+    if fill_open_space:
+        _suggest_open_space(frame, placed, strategy, align, exclude_suggestions)
+
     result = []
     for p in sorted(placed, key=lambda p: PLACE_ORDER[p["type"]]):
         if p["geom"] is None:
-            why = ("Норм дүрмийн зай (гудамж/хөршийн хил, объект хоорондын зай)-нд багтсангүй"
-                   if cons.mode == "standard" else "Талбайд багтсангүй (хэмжээ эсвэл зайн дүрэм)")
-            result.append(_output(p["obj"], note=why))
+            why = "Хэмжээ болон чөлөөтэй үлдээх зайг хамтад нь багтааж чадсангүй."
+            if p["obj"].get("vehicles"):
+                why = "Зогсоол, орох зам хамт багтсангүй."
+            result.append(_output(p["obj"], note=p.get("note") or why))
         else:
-            result.append(_output(p["obj"], p["geom"], p.get("note", ""), p.get("size"), frame))
+            obj = _output(p["obj"], p["geom"], p.get("note", ""), p.get("size"), frame)
+            if p.get("drive") is not None:
+                obj["drive"] = [[round(x, 3), round(y, 3)] for x, y in frame.back(p["drive"]).exterior.coords]
+            result.append(obj)
     return result
 
 
-def generate_layouts(boundary, objects, cons: Constraints):
+def generate_layouts(boundary, objects, cons: Constraints, fill_open_space=False, exclude_suggestions=()):
     """Generate the 3 strategy alternatives A, B, C."""
     return [
         {"id": lid, "strategy": strategy, "strategy_label": label,
-         "objects": generate_one(boundary, objects, strategy, cons)}
+         "objects": generate_one(boundary, objects, strategy, cons, fill_open_space, exclude_suggestions)}
         for lid, strategy, label in STRATEGIES
     ]
 
@@ -336,12 +420,14 @@ def _within_area_budget(objects, land_area, cons):
     return built <= land_area * cons.coverage_limit_pct(land_area) / 100 and other + green <= land_area
 
 
-def available_sizes(boundary, objects, cons):
+def available_sizes(boundary, objects, cons, infrastructure=None):
     """Check discrete sizes while keeping the other chosen objects in the yard."""
     frame = _Frame(boundary, cons)
     land_area = frame.poly.area
     options = {}
     for kind, available in SIZE_CATALOG.items():
+        if kind == "parking" and any(obj.get("vehicles") for obj in objects):
+            continue
         others = [obj for obj in objects if obj["type"] != kind]
         # Include a footprint that meets the minimum green-area target, if it fits.
         if kind == "green" and cons.mode == "standard":
@@ -354,7 +440,7 @@ def available_sizes(boundary, objects, cons):
         valid = []
         for width, length in sorted(set(available), key=lambda size: (size[0] * size[1], size[0])):
             obj = {"type": kind, "width": width, "length": length}
-            trial = [*others, obj]
+            trial = with_water_storage([*others, obj], infrastructure)
             if not _within_area_budget(trial, land_area, cons):
                 continue
             for strategy in ("house_front", "house_back", "side_cluster"):

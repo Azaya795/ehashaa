@@ -2,7 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 from shapely.geometry import LineString
 
-from app.cadastral import _gate_candidate, _grade, _road_lines, coordinate_plot
+from app.cadastral import _gate_candidate, _grade, _road_lines, coordinate_plot, slope_suitability
 from app.main import app
 from app.schemas import CadastralRequest
 
@@ -63,3 +63,17 @@ def test_gate_on_a_slanted_edge_is_not_rejected_as_an_interior_crossing():
     boundary = [[49, 22], [46, 0], [0, 6], [3, 27]]
     road = (LineString([(-50, -67), (90, -69)]), "42", {"highway": "track"})
     assert _gate_candidate(boundary, [road])["edge"] == [2, 3]
+def test_slope_suitability_flags_steep_land():
+    assert [slope_suitability(grade) for grade in (0, 4, 9, 12, 20, 21)] == [
+        "preferred", "suitable", "unsuitable", "very_unsuitable", "very_unsuitable", "above_range",
+    ]
+
+
+def test_local_cadastral_table_keeps_meters_without_geolocation():
+    client = TestClient(app)
+    body = {"epsg": "local", "corners": [[0, 0], [32, 0], [32, 24], [0, 24]], "printed_area": 768}
+    result = client.post("/api/plots/coordinates", json=body).json()
+    assert result["area"] == 768 and result["area_difference_m2"] == 0
+    assert result["boundary"] == [[0, 24], [32, 24], [32, 0], [0, 0]]
+    assert "lonlat" not in result
+    assert client.post("/api/plots/site-context", json=body).status_code == 422

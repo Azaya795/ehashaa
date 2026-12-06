@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from math import atan, cos, degrees, floor, isfinite, radians
+from pathlib import Path
 from xml.etree import ElementTree
 
 import httpx
@@ -19,29 +20,53 @@ from .plot_utils import PlotError, plot_info, to_polygon
 DEM_NAME = "Copernicus GLO-30"
 ROAD_SOURCE = "© OpenStreetMap contributors"
 DEM_BUCKET = "https://copernicus-dem-30m.s3.amazonaws.com"
+LOCAL_DEM = Path(__file__).resolve().parents[3] / "sample-data/field/real/ulaanbaatar-elevation-glo30.tif"
 ROAD_API = "https://api.openstreetmap.org/api/0.6/map"
 ROAD_CLASSES = {"primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "service", "track"}
 ROAD_OUTWARD = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}
+LONG_LAT = ((87, 120), (41, 53))
+UTM_AXES = ((100_000, 900_000), (4_500_000, 6_000_000))
+
+
+def _coordinate_order(xs, ys, bounds):
+    (x_min, x_max), (y_min, y_max) = bounds
+    for first, second in ((xs, ys), (ys, xs)):
+        if all(x_min <= x <= x_max for x in first) and all(y_min <= y <= y_max for y in second):
+            return first, second
+    return None
 
 
 def coordinate_plot(request):
     xs, ys = zip(*request.corners)
     if not all(isfinite(value) for value in (*xs, *ys)):
         raise PlotError("Солбицлын утга бүр тоо байх ёстой.")
+    if request.epsg == "local":
+        return _metric_plot(xs, ys, request.printed_area)
     if request.epsg == 4326:
-        if not all(87 <= x <= 120 for x in xs) or not all(41 <= y <= 53 for y in ys):
+        axes = _coordinate_order(xs, ys, LONG_LAT)
+        if not axes:
+            if _coordinate_order(xs, ys, UTM_AXES):
+                raise PlotError("Эдгээр утга UTM метрийн солбицол байна. Зурагт бичсэн UTM бүс буюу EPSG кодыг сонгоно уу.")
             raise PlotError("Уртраг, өргөргийн дараалал болон Монгол дахь байршлыг шалгана уу.")
-        metric_epsg = 32600 + floor((sum(xs) / len(xs) + 180) / 6) + 1
-        east, north = transform(4326, metric_epsg, xs, ys)
-        lons, lats = xs, ys
+        lons, lats = axes
+        metric_epsg = 32600 + floor((sum(lons) / len(lons) + 180) / 6) + 1
+        east, north = transform(4326, metric_epsg, lons, lats)
     else:
         metric_epsg = request.epsg
-        if not all(100_000 <= x <= 900_000 for x in xs) or not all(4_500_000 <= y <= 6_000_000 for y in ys):
+        axes = _coordinate_order(xs, ys, UTM_AXES)
+        if not axes:
+            if _coordinate_order(xs, ys, LONG_LAT):
+                raise PlotError("Эдгээр утга уртраг, өргөрөг байна. WGS 84 · уртраг, өргөрөг сонголтыг ашиглана уу.")
             raise PlotError("UTM X, Y утга болон аравтын цэгийг шалгана уу.")
-        east, north = xs, ys
-        lons, lats = transform(metric_epsg, 4326, xs, ys)
+        east, north = axes
+        lons, lats = transform(metric_epsg, 4326, east, north)
     if not all(87 <= x <= 120 for x in lons) or not all(41 <= y <= 53 for y in lats):
         raise PlotError("EPSG код болон солбицлын утгаа шалгана уу.")
+    return {**_metric_plot(east, north, request.printed_area),
+            "lonlat": [list(p) for p in zip(lons, lats)], "metric_epsg": metric_epsg}
+
+
+def _metric_plot(east, north, printed_area):
     west, top = min(east), max(north)
     if max(east) - west > 1000 or top - min(north) > 1000:
         raise PlotError("Талбарын хэмжээ их байна. Бүх булан нэг талбарынх эсэхийг шалгана уу.")
@@ -52,9 +77,8 @@ def coordinate_plot(request):
         info = plot_info(boundary)
     except PlotError as exc:
         raise PlotError("Булангийн дараалал болон талбайн хэмжээг нягтална уу.") from exc
-    difference = round(info["area"] - request.printed_area, 2) if request.printed_area else None
-    return {**info, "lonlat": [list(p) for p in zip(lons, lats)], "metric_epsg": metric_epsg,
-            "origin_m": [west, top], "printed_area": request.printed_area, "area_difference_m2": difference}
+    difference = round(info["area"] - printed_area, 2) if printed_area else None
+    return {**info, "origin_m": [west, top], "printed_area": printed_area, "area_difference_m2": difference}
 
 
 def _sample_heights(dataset, longitudes, latitudes):
@@ -91,20 +115,36 @@ def _grade(boundary, heights):
             "downhill_deg": round(bearing) % 360 if bearing is not None else None}
 
 
+def slope_suitability(grade_pct):
+    """Preliminary reading of UCS 1105B:2023. Shared endpoints take the stricter category."""
+    if grade_pct < 4:
+        return "preferred"
+    if grade_pct < 9:
+        return "suitable"
+    if grade_pct < 12:
+        return "unsuitable"
+    if grade_pct <= 20:
+        return "very_unsuitable"
+    return "above_range"
+
+
 def terrain(plot):
     lons, lats = zip(*plot["lonlat"])
     lon, lat = sum(lons) / len(lons), sum(lats) / len(lats)
     tile = f"Copernicus_DSM_COG_10_N{floor(lat):02d}_00_E{floor(lon):03d}_00_DEM"
     url = f"{DEM_BUCKET}/{tile}/{tile}.tif"
-    try:
-        with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_TIMEOUT="10"):
-            with rasterio.open(f"/vsicurl/{url}") as dataset:
-                heights = _sample_heights(dataset, lons, lats)
-        return {"status": "available", "source": DEM_NAME, "resolution_m": 30,
-                "height_m": round(float(np.mean(heights)), 1), "range_m": round(max(heights) - min(heights), 1),
-                **_grade(plot["boundary"], heights)}
-    except (RasterioError, OSError, ValueError):
-        return {"status": "unavailable", "source": DEM_NAME}
+    for source in (LOCAL_DEM, f"/vsicurl/{url}"):
+        try:
+            with rasterio.Env(GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR", GDAL_HTTP_TIMEOUT="10"):
+                with rasterio.open(source) as dataset:
+                    heights = _sample_heights(dataset, lons, lats)
+            grade = _grade(plot["boundary"], heights)
+            return {"status": "available", "source": DEM_NAME, "resolution_m": 30,
+                    "height_m": round(float(np.mean(heights)), 1), "range_m": round(max(heights) - min(heights), 1),
+                    "suitability": slope_suitability(grade["grade_pct"]), **grade}
+        except (RasterioError, OSError, ValueError):
+            continue
+    return {"status": "unavailable", "source": DEM_NAME}
 
 
 def _road_lines(xml, metric_epsg, origin):

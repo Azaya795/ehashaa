@@ -2,41 +2,53 @@ import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { api } from './api'
 import CompliancePanel from './components/CompliancePanel'
 import ExplanationPanel from './components/ExplanationPanel'
+import FitIssues from './components/FitIssues'
 import FitPanel from './components/FitPanel'
+import { InfrastructureInputs, InfrastructureResult } from './components/Infrastructure'
 import LandInput from './components/LandInput'
 import LayoutView from './components/LayoutView'
 import ObjectSelector from './components/ObjectSelector'
 import ResultsTable from './components/ResultsTable'
 import RulesAsk from './components/RulesAsk'
-import { AI_NAMES, DEFAULT_OBJECTS, GATE_INFO, TYPE_INFO } from './constants'
+import { AI_NAMES, DEFAULT_OBJECTS, GATE_INFO, replaceObject, SLOPE_LABELS, SUGGESTED_TYPES, TYPE_INFO } from './constants'
 
 const PlotScene = lazy(() => import('./components/PlotScene'))
 
-const DEMO_BOUNDARY = [[0, 0], [34, 0], [36, 26], [2, 29]]
+const DEMO_BOUNDARY = [[0, 0], [38, 0], [41, 26], [2, 29]]
 const rectangle = (type, x, y, width, length) => ({
   type, width, length, placed: true, polygon: [[x, y], [x + width, y], [x + width, y + length], [x, y + length]],
 })
 const DEMO_OBJECTS = [
   rectangle('ger', 5, 4, 5, 5),
-  rectangle('house', 13, 5, 10, 8),
-  rectangle('toilet', 31, 3, 1.5, 1.8),
-  rectangle('parking', 25, 15, 4, 5),
-  rectangle('green', 5, 15, 14, 9),
-  rectangle('greenhouse', 21, 18, 3, 5),
+  rectangle('house', 13, 4, 10, 8),
+  rectangle('parking', 26, 17, 5, 5),
+  rectangle('green', 5, 15, 11, 10),
+  rectangle('garden', 29, 3, 6, 6),
+  rectangle('greenhouse', 25, 3, 3, 6),
+  rectangle('waste', 32, 22, 1.5, 1.5),
+  rectangle('playground', 18, 18, 5, 6),
+  rectangle('basketball', 32, 11, 7, 9),
 ]
 const DEMO_GATES = [
-  { kind: 'vehicle', edge: [3, 4], width_m: 3.5, start: [29.2, 26.6], end: [25.71, 26.91],
-    clearance: [[29.2, 26.6], [25.71, 26.91], [25.46, 24.12], [28.95, 23.81]] },
-  { kind: 'pedestrian', edge: [3, 4], width_m: 1, start: [25.26, 26.95], end: [24.26, 27.04],
-    clearance: [[25.26, 26.95], [24.26, 27.04], [24.13, 25.54], [25.13, 25.45]] },
+  { kind: 'vehicle', edge: [3, 4], width_m: 3.5, start: [30.25, 26.827], end: [26.76, 27.095],
+    clearance: [[30.25, 26.827], [26.76, 27.095], [26.55, 24.30], [30.04, 24.03]] },
+  { kind: 'pedestrian', edge: [3, 4], width_m: 1, start: [25.95, 27.158], end: [24.95, 27.235],
+    clearance: [[25.95, 27.158], [24.95, 27.235], [24.84, 25.74], [25.84, 25.66]] },
 ]
 const NO_GATES = []
 const NO_OBJECTS = []
 const CARDINAL = { top: 'Хойд', right: 'Зүүн', bottom: 'Өмнөд', left: 'Баруун' }
 const BEARINGS = ['хойд', 'зүүн хойд', 'зүүн', 'зүүн өмнөд', 'өмнөд', 'баруун өмнөд', 'баруун', 'баруун хойд']
 const fmt = new Intl.NumberFormat('mn-MN', { maximumFractionDigits: 2 })
+const INITIAL_INFRASTRUCTURE = { water: 'unknown', sewer: 'unknown', power: 'unknown', heat: 'unknown', irrigation_rate: 4, storage_days: 2 }
+const EMPTY_GRADE = { percent: '', bearing: '' }
 
-function layoutRequest(plot, objects, rules, gateHint) {
+function requestsLayout(objects, rules) {
+  return objects.some(({ enabled }) => enabled) || rules.vehicle_count > 0
+    || (rules.fill_open_space && rules.exclude_suggestions.length < SUGGESTED_TYPES.length)
+}
+
+function layoutRequest(plot, objects, rules, gateHint, redLine, infrastructure) {
   return {
     boundary: plot.boundary,
     objects: objects.filter((item) => item.enabled)
@@ -45,28 +57,22 @@ function layoutRequest(plot, objects, rules, gateHint) {
     min_spacing: Number(rules.min_spacing),
     setback: Number(rules.setback),
     gate_hint: gateHint,
+    red_line: redLine,
+    infrastructure: { ...infrastructure, irrigation_rate: Number(infrastructure.irrigation_rate),
+      storage_days: Number(infrastructure.storage_days) },
   }
 }
 
 function SiteSummary({ site, onUseAccess, adopted }) {
   if (!site) return <p className="site-status" role="status">Өндөржилт, ойролцоох замыг шалгаж байна…</p>
   const { terrain, access } = site
-  return <div className="site-context">
-    <section>
-      <h3>Газрын ерөнхий налуу</h3>
-      {terrain.status === 'available' ? <>
-        <p><strong>{fmt.format(terrain.grade_pct)}%</strong> <span className="muted">({fmt.format(terrain.grade_deg)}°)</span>
-          {terrain.downhill_deg !== null && ` · ${BEARINGS[Math.round(terrain.downhill_deg / 45) % 8]} зүг рүү намсана`}
-        </p>
-        <p className="hint">Copernicus GLO-30 · 30 м ангилал.</p>
-      </> : <p className="hint">Өндрийн мэдээлэл авах боломжгүй байна. Налуу тодорхойгүй.</p>}
-    </section>
-    <section>
-      <h3>Барилга барих нөхцөл</h3>
-      <p className="hint">Газрын зориулалт, үерийн эрсдэл, хөрсний даацыг нягталсны дараа шийднэ.
-        {' '}<a href="https://legalinfo.mn/mn/detail?lawId=16390402482361" target="_blank" rel="noreferrer">Инженерийн судалгааны норм</a>
-      </p>
-    </section>
+  return <details className="site-context">
+    <summary>Газрын нөхцөл{terrain.status === 'available' ? ` · ${fmt.format(terrain.grade_pct)}% налуу` : ''}</summary>
+    <p className="hint">{terrain.status === 'available' ? <>
+      {terrain.downhill_deg != null && `${BEARINGS[Math.round(terrain.downhill_deg / 45) % 8]} зүг рүү намсана. `}
+      Copernicus GLO-30 · 30 м нягтралтай тойм. Газрын хэмжилт, үерийн урсац, хөрсний даацыг нягтална.
+    </> : 'Өндрийн мэдээлэл олдсонгүй. Газрын хэмжилт шаардлагатай.'}
+      {' '}<a href="https://legalinfo.mn/mn/detail?lawId=210018" target="_blank" rel="noreferrer">БНбД 11-07-19</a></p>
     <section>
       <h3>Машины орц</h3>
       {access.status === 'candidate' ? <>
@@ -83,7 +89,15 @@ function SiteSummary({ site, onUseAccess, adopted }) {
         {' '}Орцын талыг мэдэж байвал доороос сонгоно уу.
       </p>}
     </section>
-  </div>
+  </details>
+}
+
+function measuredTerrain({ percent, bearing }) {
+  const grade = Number(percent)
+  if (percent === '' || !Number.isFinite(grade) || grade < 0 || grade > 100) return null
+  const suitability = [[4, 'preferred'], [9, 'suitable'], [12, 'unsuitable']].find(([limit]) => grade < limit)?.[1]
+    ?? (grade <= 20 ? 'very_unsuitable' : 'above_range')
+  return { grade_pct: grade, downhill_deg: bearing === '' ? null : Number(bearing), suitability, source: 'Гараар оруулсан' }
 }
 
 export default function App() {
@@ -96,9 +110,16 @@ export default function App() {
   const [objects, setObjects] = useState(DEFAULT_OBJECTS)
   const [rules, setRules] = useState({
     rules_mode: 'standard', street_side: 'top', street_kind: 'street', min_spacing: 2, setback: 1.5,
+    vehicle_count: 1, fill_open_space: true, exclude_suggestions: [],
   })
+  const [infrastructure, setInfrastructure] = useState(INITIAL_INFRASTRUCTURE)
+  const [redLine, setRedLine] = useState(null)
+  const [redDraft, setRedDraft] = useState(null)
+  const [showRedLine, setShowRedLine] = useState(true)
+  const [showSlope, setShowSlope] = useState(true)
+  const [measuredGrade, setMeasuredGrade] = useState(EMPTY_GRADE)
   const [streetChosen, setStreetChosen] = useState(false)
-  const [useAI, setUseAI] = useState(true)
+  const [useAI, setUseAI] = useState(false)
   const [result, setResult] = useState(null)
   const [fit, setFit] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
@@ -109,14 +130,21 @@ export default function App() {
   const [error, setError] = useState(null)
   const runId = useRef(0)
   const workspace = useRef(null)
+  const objectControls = useRef(null)
+  const waterSettings = useRef(null)
   const gateHint = adopted ? site?.access.point : null
   const invalidSize = objects.some(({ enabled, width, length }) => enabled && [width, length].some((value) =>
     !Number.isFinite(Number(value)) || Number(value) < 0.5 || Number(value) > 200))
+  const invalidWater = Number(infrastructure.irrigation_rate) <= 0 || Number(infrastructure.irrigation_rate) > 40
+    || !Number.isInteger(Number(infrastructure.storage_days)) || Number(infrastructure.storage_days) < 1
+    || Number(infrastructure.storage_days) > 30
 
   useEffect(() => { api.health().then(setHealth).catch((error) => setHealthError(error.message)) }, [])
+  const imageUrl = plot?.image?.url
+  useEffect(() => () => { if (imageUrl) URL.revokeObjectURL(imageUrl) }, [imageUrl])
 
   useEffect(() => {
-    if (!plot?.request) return
+    if (plot?.source !== 'coordinates') return
     let cancelled = false
     api.siteContext(plot.request)
       .then((data) => { if (!cancelled) setSite(data) })
@@ -125,15 +153,15 @@ export default function App() {
   }, [plot])
 
   useEffect(() => {
-    if (!plot || !streetChosen || invalidSize) return
+    if (!plot || !streetChosen || invalidSize || invalidWater) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
-      api.fit(layoutRequest(plot, objects, rules, gateHint), controller.signal)
+      api.fit(layoutRequest(plot, objects, rules, gateHint, redLine, infrastructure), controller.signal)
         .then((data) => { if (!controller.signal.aborted) setFit({ data }) })
         .catch(() => { if (!controller.signal.aborted) setFit({ error: true }) })
     }, 350)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [plot, streetChosen, invalidSize, objects, rules, gateHint])
+  }, [plot, streetChosen, invalidSize, invalidWater, objects, rules, gateHint, redLine, infrastructure])
 
   function clearResult() {
     runId.current += 1
@@ -149,8 +177,24 @@ export default function App() {
     clearResult()
     setSite(null)
     setAdopted(false)
+    setRedLine(null)
+    setRedDraft(null)
+    setShowSlope(true)
+    setMeasuredGrade(EMPTY_GRADE)
     setStreetChosen(value.source !== 'coordinates')
     setPlot(value)
+  }
+
+  function drawRedLine(point) {
+    if (!redDraft.length) {
+      setRedDraft([point])
+      return
+    }
+    if (Math.hypot(point[0] - redDraft[0][0], point[1] - redDraft[0][1]) < .1) return
+    clearResult()
+    setRedLine([redDraft[0], point])
+    setRedDraft(null)
+    setShowRedLine(true)
   }
 
   function changeRules(value) {
@@ -172,22 +216,42 @@ export default function App() {
 
   function selectSize(type, { width, length }) {
     clearResult()
-    setObjects((current) => current.map((object) => object.type === type
-      ? { ...object, width, length, enabled: true } : object))
+    setObjects((current) => replaceObject(current, { type, width, length, enabled: true }))
   }
 
-  async function generate() {
+  function resolveFit(nextObjects, nextRules = rules) {
+    clearResult()
+    setObjects(nextObjects)
+    setRules(nextRules)
+    if (requestsLayout(nextObjects, nextRules)) {
+      void generate(nextObjects, nextRules, false)
+    }
+  }
+
+  function excludeSuggestion(type) {
+    const excluded = SUGGESTED_TYPES.includes(type) ? [...new Set([...rules.exclude_suggestions, type])] : rules.exclude_suggestions
+    return { ...rules, exclude_suggestions: excluded }
+  }
+
+  function editObjectSize(type) {
+    const input = objectControls.current?.querySelector(`[data-object-width="${type}"]`)
+    const details = input?.closest('details')
+    if (details) details.open = true
+    input?.focus()
+  }
+
+  async function generate(nextObjects = objects, nextRules = rules, explainAI = useAI) {
     const id = ++runId.current
     setLoading(true)
     setError(null)
     try {
-      const data = await api.generate(layoutRequest(plot, objects, rules, gateHint), false)
+      const data = await api.generate(layoutRequest(plot, nextObjects, nextRules, gateHint, redLine, infrastructure), false)
       if (id !== runId.current) return
       setResult(data)
       setSelectedId(data.layouts[0]?.id)
       setLoading(false)
       workspace.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-      if (useAI && health?.ai_provider) {
+      if (explainAI && health?.ai_provider) {
         setExplaining(true)
         const ai = await api.explain(data)
         if (id !== runId.current) return
@@ -215,9 +279,14 @@ export default function App() {
   const entrances = result?.entrances ?? fit?.data?.entrances
   const gates = plot ? entrances?.gates ?? NO_GATES : DEMO_GATES
   const streetSide = plot ? result?.street_side ?? rules.street_side : 'bottom'
-  const nothingSelected = !objects.some((object) => object.enabled)
+  const nothingSelected = !requestsLayout(objects, rules)
   const area = result?.land_area ?? plot?.area ?? fit?.data?.land_area
   const withToilet = objects.some((object) => object.enabled && object.type === 'toilet')
+  const terrain = measuredTerrain(measuredGrade) ?? (site?.terrain.status === 'available' ? site.terrain : null)
+  const slopeLabel = terrain && SLOPE_LABELS[terrain.suitability]
+  const steep = terrain && terrain.grade_pct >= 9
+  const visibleTerrain = showSlope ? terrain : null
+  const visibleRedLine = showRedLine ? redLine : null
 
   return (
     <div className="app">
@@ -237,7 +306,6 @@ export default function App() {
       {page === 'plan' ? <>
         <div className="page-heading">
           <h1>Хашааны төлөвлөлт</h1>
-          <p>Газрынхаа хил, орц, байгууламжийн байршлыг нэг дор хараарай.</p>
         </div>
         <main className="workbench">
           <aside className="panel controls-panel">
@@ -246,22 +314,37 @@ export default function App() {
               <LandInput onPlot={choosePlot} plot={plot} />
               {plot && <p className="plot-selected"><strong>{plot.name}</strong>{area !== undefined && <> · {fmt.format(area)} м²</>}</p>}
               {realPlot && <SiteSummary site={site} onUseAccess={useAccess} adopted={adopted} />}
+              {plot && <details className="advanced-rules">
+                <summary>Хэмжсэн налуу оруулах</summary>
+                <div className="row">
+                  <label>Налуу (%)<input type="number" min="0" max="100" step="0.1" value={measuredGrade.percent}
+                    onChange={(event) => setMeasuredGrade({ ...measuredGrade, percent: event.target.value })} /></label>
+                  <label>Намсах чиглэл<select value={measuredGrade.bearing}
+                    onChange={(event) => setMeasuredGrade({ ...measuredGrade, bearing: event.target.value })}>
+                    <option value="">Тодорхойгүй</option>
+                    {BEARINGS.map((name, index) => <option key={name} value={index * 45}>{name}</option>)}
+                  </select></label>
+                </div>
+              </details>}
             </section>
 
-            <section className="control-section">
+            <section className="control-section" ref={objectControls}>
               <h2>Байрлуулах зүйлс</h2>
               <ObjectSelector objects={objects} setObjects={(value) => { clearResult(); setObjects(value) }}
                 rules={rules} setRules={changeRules}
                 realPlot={realPlot} streetChosen={streetChosen}
                 onStreetChosen={() => setStreetChosen(true)} />
-              {withToilet && <p className="sanitation-note hint">
-                Нүхэн жорлонг төлөвлөлтөд оруулсан байшин, гэрээс 8 м-ээс ойртуулахгүй. Бүхээгийг тойруулж 0.5 м хаяавч үлдээнэ.
-                Хөршийн барилга, худаг, усны эх үүсвэр, үерийн усны зам, салхины чиглэлийг газар дээр нягтална.
+              <InfrastructureInputs settingsRef={waterSettings} value={infrastructure} onChange={(value) => { clearResult(); setInfrastructure(value) }}
+                irrigated={objects.some(({ enabled, type }) => enabled && ['garden', 'greenhouse'].includes(type))} />
+              {invalidWater && <p className="error">Усалгааны орц 0–40 л/м²/өдөр, нөөц 1–30 бүтэн өдөр байна.</p>}
+              {withToilet && <details className="advanced-rules"><summary>Жорлонгийн зай</summary><p className="hint">
+                Сууц, гэрээс 8 м, бүхээгийн эргэн тойронд 0.5 м хаяавч тооцно. Гаднах худаг, хөрш, үерийн урсацыг нягтална.
                 {' '}<a href={fit?.data?.toilet_source_url ?? 'https://baigal.gs.gov.mn/wp-content/uploads/2023/06/MNS-5924-FULL.pdf#page=10'}
                   target="_blank" rel="noreferrer">MNS 5924:2015, Хүснэгт 2</a>
-              </p>}
-              {plot && streetChosen && <FitPanel fit={fit} invalidSize={invalidSize} rules={rules}
-                objects={objects} onSize={selectSize} />}
+              </p></details>}
+              {plot && streetChosen && !invalidWater && <details className="advanced-rules"><summary>Багтах хэмжээ</summary>
+                <FitPanel fit={fit} invalidSize={invalidSize} rules={rules} objects={objects} onSize={selectSize} />
+              </details>}
             </section>
 
             <div className="generate-section">
@@ -269,8 +352,8 @@ export default function App() {
                 <input type="checkbox" checked={useAI} onChange={(event) => setUseAI(event.target.checked)} />
                 Саналыг {AI_NAMES[health.ai_provider]}-аар тайлбарлуулах
               </label>}
-              <button className="primary big" onClick={generate}
-                disabled={!plot || loading || invalidSize || nothingSelected || (realPlot && !streetChosen)}>
+              <button className="primary big" onClick={() => generate()}
+                disabled={!plot || !!redDraft || loading || invalidSize || invalidWater || nothingSelected || (realPlot && !streetChosen)}>
                 {loading ? 'Хувилбар тооцож байна…' : 'Төлөвлөлт гаргах'}
               </button>
               {realPlot && !streetChosen && <p className="hint">Төлөвлөлт гаргахаасаа өмнө орцын талыг сонгоно уу.</p>}
@@ -286,27 +369,38 @@ export default function App() {
                   <p>{selected?.strategy_label || (plot ? plot.name : 'Гэр, байшинтай модон хашаа')}</p>
                 </div>
                 <div className="view-switch" aria-label="Дүрслэлийн хэлбэр">
-                  <button className={view === '3d' ? 'active' : ''} onClick={() => setView('3d')}>3D</button>
+                  <button className={view === '3d' ? 'active' : ''} disabled={!!redDraft} onClick={() => setView('3d')}>3D</button>
                   <button className={view === '2d' ? 'active' : ''} onClick={() => setView('2d')}>Дээрээс</button>
                 </div>
               </div>
+              {terrain && <div className={`terrain-banner${steep ? ' steep' : ''}`} role="status">
+                <strong>{fmt.format(terrain.grade_pct)}% налуу · {slopeLabel}</strong>
+                <span>{terrain.resolution_m ? `${terrain.source} · 30 м тойм` : terrain.source}</span>
+                <a href="https://uds.ub.gov.mn/standard-one?id=7" target="_blank" rel="noreferrer">UCS 1105B §4.10</a>
+              </div>}
+              {redDraft && <div className="map-tools" role="status">
+                {redDraft.length ? 'Шугамын төгсгөлийг зурагт дарна уу.' : 'Батлагдсан зурагт байгаа улаан шугамын эхлэлийг дарна уу.'}
+                <button type="button" onClick={() => setRedDraft(null)}>Болих</button>
+              </div>}
               {view === '3d' ? (
                 <Suspense fallback={<div className="scene-loading">Зураг ачаалж байна…</div>}>
                   <PlotScene boundary={sceneBoundary} objects={sceneObjects} streetSide={streetSide}
-                    gate={gate} gates={gates} showStreet={!realPlot} />
+                    gate={gate} gates={gates} showStreet={!realPlot} terrain={visibleTerrain} redLine={visibleRedLine} />
                 </Suspense>
               ) : (
                 <div className="top-view">
                   <LayoutView boundary={sceneBoundary} objects={sceneObjects} streetSide={streetSide}
-                    zones={result?.buildable_zones} gate={gate} gates={gates} showStreet={!realPlot} showEdges
+                    gate={gate} gates={gates} showStreet={!realPlot} showEdges terrain={visibleTerrain} redLine={visibleRedLine}
+                    draftPoint={redDraft?.[0]} onPick={redDraft && drawRedLine}
                     image={onImage ? plot?.image : null} height="100%" />
                 </div>
               )}
               <div className="viewer-footer">
                 <div className="scene-legend">
                   {sceneObjects.filter((object) => object.placed).map((object, i) => (
-                    <span key={`${object.type}-${i}`}><i style={{ background: TYPE_INFO[object.type].color }} />
-                      {TYPE_INFO[object.type].label}
+                    <span key={`${object.type}-${i}`} title={object.suggested ? 'Сул зайд санал болгосон' : undefined}>
+                      {view === '2d' && <b>{i + 1}</b>}<i style={{ background: TYPE_INFO[object.type].color }} />
+                      {TYPE_INFO[object.type].label}{object.vehicles ? ` · ${object.vehicles}` : ''}
                     </span>
                   ))}
                   {gates.map(({ kind, width_m }) => <span key={kind}>
@@ -314,10 +408,20 @@ export default function App() {
                   </span>)}
                   {gate && <span><i className="gate-swatch" />Боломжит орц</span>}
                 </div>
-                {view === '2d' && plot?.image && <label className="check"><input type="checkbox"
-                  checked={onImage} onChange={(event) => setOnImage(event.target.checked)} />Эх зураг</label>}
                 {area !== undefined && <span className="area-label">{fmt.format(area)} м²</span>}
               </div>
+              {plot && <div className="map-tools">
+                {view === '2d' && plot.image && <label className="check"><input type="checkbox"
+                  checked={onImage} onChange={(event) => setOnImage(event.target.checked)} />Эх зураг</label>}
+                {terrain && <label className="check"><input type="checkbox" checked={showSlope}
+                  onChange={(event) => setShowSlope(event.target.checked)} />Налуу</label>}
+                {redLine && <label className="check"><input type="checkbox" checked={showRedLine}
+                  onChange={(event) => setShowRedLine(event.target.checked)} />Улаан шугам</label>}
+                {!redDraft && <button type="button" onClick={() => { setView('2d'); setRedDraft([]) }}>
+                  {redLine ? 'Улаан шугам засах' : '+ Улаан шугам тэмдэглэх'}
+                </button>}
+                {redLine && !redDraft && <button type="button" onClick={() => { clearResult(); setRedLine(null) }}>Шугам арилгах</button>}
+              </div>}
             </div>
 
             {result && selected && <div className="result-panels">
@@ -333,13 +437,22 @@ export default function App() {
               <div className="result-detail panel">
                 <dl className="metrics">
                   <div><dt>Барилга</dt><dd>{fmt.format(selected.metrics.building_area)} м²</dd></div>
-                  <div><dt>Ногоон талбай</dt><dd>{fmt.format(selected.metrics.green_area)} м²</dd></div>
-                  <div><dt>Багтсан зүйлс</dt><dd>{selected.metrics.placed_count} / {selected.metrics.requested_count}</dd></div>
+                  <div><dt>Зүлэг</dt><dd>{fmt.format(selected.metrics.green_area)} м²</dd></div>
+                  <div><dt>Зогсоол</dt><dd>{selected.metrics.parking_spaces ?? 0} / {result.vehicle_count}</dd></div>
+                  {selected.metrics.requested_count > 0 && <div><dt>Багтсан зүйлс</dt><dd>{selected.metrics.placed_count} / {selected.metrics.requested_count}</dd></div>}
+                  {selected.metrics.suggested_count > 0 && <div><dt>Сул зайд нэмсэн</dt><dd>{selected.metrics.suggested_count}</dd></div>}
                 </dl>
-                {selected.objects.filter((object) => !object.placed).map((object) => (
-                  <p key={object.type} className="error small">{TYPE_INFO[object.type].label} · {object.note}</p>
-                ))}
-                <CompliancePanel items={selected.compliance} summary={selected.compliance_summary} />
+                <FitIssues objects={selected.objects} fit={fit?.data} options={objects}
+                  onResize={(type, size) => resolveFit(replaceObject(objects, { ...size, type, enabled: true }))}
+                  onEditSize={editObjectSize}
+                  onRemove={(type) => resolveFit(objects.map((item) => item.type === type ? { ...item, enabled: false } : item), excludeSuggestion(type))}
+                  onVehicles={(count) => resolveFit(objects, { ...rules, vehicle_count: count })}
+                  onExclude={(type) => resolveFit(objects, excludeSuggestion(type))}
+                  onConfigureWater={() => { if (waterSettings.current) { waterSettings.current.open = true; waterSettings.current.scrollIntoView({ block: 'center' }) } }} />
+                <InfrastructureResult data={selected.infrastructure} objects={selected.objects} />
+                <details><summary>Нормын шалгалт · {selected.compliance_summary.failed} зөрчил</summary>
+                  <CompliancePanel items={selected.compliance} summary={selected.compliance_summary} />
+                </details>
                 <details><summary>Саналын тайлбар</summary>
                   <ExplanationPanel explanation={selected.explanation} loading={explaining} />
                   <ul className="assumptions">{result.assumptions.map((assumption) => <li key={assumption}>{assumption}</li>)}</ul>

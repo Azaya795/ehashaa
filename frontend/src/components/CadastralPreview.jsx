@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
+import { openImage } from '../imageFile'
+import { IMPORT_RETRY } from '../constants'
 
 function coordinates(event) {
   const box = event.currentTarget.getBoundingClientRect()
@@ -20,7 +22,7 @@ export default function CadastralPreview({ file, busy, onRead }) {
 
   useEffect(() => {
     let active = true
-    createImageBitmap(file).then((bitmap) => {
+    openImage(file).then((bitmap) => {
       try {
         if (!active) return
         const rotated = rotation % 180 !== 0
@@ -37,7 +39,7 @@ export default function CadastralPreview({ file, busy, onRead }) {
         context.drawImage(bitmap, -width / 2, -height / 2, width, height)
         setReady(true)
       } finally {
-        bitmap.close()
+        bitmap.close?.()
       }
     }).catch(() => { if (active) setUnavailable(true) })
     return () => { active = false }
@@ -48,7 +50,7 @@ export default function CadastralPreview({ file, busy, onRead }) {
 
   return <div className="cadastral-preview">
     <p className="hint">Нэгж талбарын X, Y хүснэгтийн бүх мөрийг хүрээлж сонгоно. Хажуугаараа орсон зургийг эргүүлж болно.</p>
-    {unavailable && <p className="hint">Зургийг нээж чадсангүй. Өөр зураг сонгоно уу.</p>}
+    {unavailable && <p className="hint">{IMPORT_RETRY}</p>}
     <div className="crop-surface" aria-label="Кадастрын зургийн урьдчилсан харагдац"
       onPointerDown={(event) => {
         if (!ready || busy || event.button !== 0) return

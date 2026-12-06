@@ -118,6 +118,61 @@ def test_api_generate_with_norms():
         assert {c["rule_id"] for c in l["compliance"]} >= {"R1", "R6", "R7"}
 
 
+def test_yard_features_reserve_vehicle_access_and_size_irrigation():
+    boundary = rectangle(42, 36)
+    red_line = [[-2, 3], [44, 3]]
+    request = {"boundary": boundary, "red_line": red_line, "vehicle_count": 2, "fill_open_space": True,
+               "objects": [{"type": kind, "width": w, "length": l} for kind, w, l in
+                           [("house", 8, 10), ("green", 8, 8), ("garden", 5, 8), ("greenhouse", 3, 6)]],
+               "infrastructure": {"water": "delivery", "irrigation_rate": 4, "storage_days": 2}}
+    response = client.post("/api/layouts/generate", json=request)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["red_line"] == red_line
+    assert {gate["kind"] for gate in data["entrances"]["gates"]} == {"vehicle", "pedestrian"}
+    for layout in data["layouts"]:
+        placed = {obj["type"]: obj for obj in layout["objects"] if obj["placed"]}
+        assert {"tank", "waste", "playground", "basketball"} <= placed.keys()
+        parking = placed["parking"]
+        assert parking["vehicles"] == layout["metrics"]["parking_spaces"] == 2
+        driveway = Polygon(parking["drive"])
+        assert driveway.is_valid and Polygon(boundary).covers(driveway)
+        assert all(driveway.intersection(Polygon(obj["polygon"])).area < .01 for obj in placed.values())
+        house = Polygon(placed["house"]["polygon"])
+        assert house.distance(LineString(red_line)) >= 4.99
+        assert house.bounds[1] > red_line[0][1]
+        assert layout["infrastructure"]["liters_per_day"] == 232
+        assert layout["infrastructure"]["storage_liters"] == 464
+
+
+def test_vehicle_count_zero_uses_only_pedestrian_gate_and_unverified_red_line():
+    r = client.post("/api/layouts/generate", json={"boundary": rectangle(22, 28), "vehicle_count": 0,
+                                                   "objects": OBJECTS})
+    assert r.status_code == 200
+    data = r.json()
+    assert [gate["kind"] for gate in data["entrances"]["gates"]] == ["pedestrian"]
+    for layout in data["layouts"]:
+        assert "parking" not in {obj["type"] for obj in layout["objects"]}
+        assert next(item for item in layout["compliance"] if item["rule_id"] == "R1")["status"] == "not_checked"
+
+
+def test_basketball_is_reported_when_the_court_does_not_fit():
+    base = {"objects": [], "vehicle_count": 0, "fill_open_space": True, "rules_mode": "custom",
+            "exclude_suggestions": ["waste", "playground"]}
+    for width, length, fits in ((12, 16, True), (8, 12, False)):
+        r = client.post("/api/layouts/generate", json={**base, "boundary": rectangle(width, length)})
+        assert r.status_code == 200
+        for layout in r.json()["layouts"]:
+            obj, = layout["objects"]
+            assert obj["type"] == "basketball"
+            assert obj["suggested"] and obj["placed"] == fits
+            assert bool(obj["note"]) != fits
+            assert layout["metrics"]["requested_count"] == 0
+    removed = client.post("/api/layouts/generate", json={**base, "boundary": rectangle(20, 20),
+                          "objects": [{"type": "hoop", "width": 4, "length": 6}]})
+    assert removed.status_code == 422
+
+
 @pytest.mark.parametrize("reverse", [False, True])
 def test_gates_follow_frontage_and_keep_separate_approaches(reverse):
     plot = rectangle(22, 30)

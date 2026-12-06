@@ -25,7 +25,7 @@ def _min_check(rule_id, value, minimum, what, requested):
     return _item(rule_id, "pass" if value >= minimum - 0.01 else "fail", f"≥ {minimum:g} м", f"{value:g} м")
 
 
-def check_compliance(m, objects, street_kind="street"):
+def check_compliance(m, objects, street_kind="street", *, entered_red_line=True):
     """Always uses the Mongolian norms, even if the layout was made in 'custom' mode."""
     norm = Constraints(mode="standard", street_kind=street_kind)
     house_street, house_side = norm.edge["house"]
@@ -41,6 +41,10 @@ def check_compliance(m, objects, street_kind="street"):
         _min_check("R5", m["garage_to_house_m"], norm.pair_gap("house", "garage"), "Гараж/байшин",
                    {"house", "garage"} <= asked),
     ]
+    if not entered_red_line:
+        for item in items[:2]:
+            item["status"] = "not_checked"
+            item["actual"] = f"Улаан шугам оруулаагүй · орц талын хилийн тооцоо: {item['actual']}"
 
     limit = norm.coverage_limit_pct(m["land_area"])
     items.append(_item("R6", "pass" if m["building_coverage_pct"] <= limit + 1e-6 else "fail",

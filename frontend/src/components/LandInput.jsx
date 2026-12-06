@@ -5,11 +5,12 @@ import BoundaryEditor from './BoundaryEditor'
 import CoordinateEditor from './CoordinateEditor'
 
 export default function LandInput({ onPlot, plot }) {
-  const [tab, setTab] = useState(plot?.source === 'coordinates' ? 'coordinates' : 'sample')
+  const [tab, setTab] = useState(plot?.request ? 'coordinates' : 'sample')
   const [samples, setSamples] = useState([])
   const [width, setWidth] = useState(20)
   const [length, setLength] = useState(30)
   const [error, setError] = useState(null)
+  const [trace, setTrace] = useState({ open: false, file: null })
 
   useEffect(() => {
     api.samples().then(setSamples).catch((e) => setError(e.message))
@@ -56,10 +57,12 @@ export default function LandInput({ onPlot, plot }) {
       )}
 
       {tab === 'coordinates' && <>
-        <CoordinateEditor onPlot={onPlot} confirmed={plot?.request} />
-        <details className="trace-editor">
+        <CoordinateEditor onPlot={onPlot} confirmed={plot?.request} onTrace={(file) => setTrace({ open: true, file })} />
+        <details className="trace-editor" open={trace.open}
+          onToggle={(event) => { const { open } = event.currentTarget; setTrace((prev) => prev.open === open ? prev : { ...prev, open }) }}>
           <summary>Солбицолгүй зургаас хил зурах</summary>
-          <BoundaryEditor onPlot={onPlot} />
+          <BoundaryEditor key={trace.file ? `${trace.file.name}-${trace.file.lastModified}` : 'manual'}
+            onPlot={onPlot} initialFile={trace.file} />
         </details>
       </>}
       {error && <p className="error">{error}</p>}

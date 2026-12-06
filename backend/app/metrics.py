@@ -34,14 +34,16 @@ def compute_metrics(boundary, objects, cons: Constraints):
     plot = to_polygon(boundary)
     land = plot.area
     street_lines, side_lines = street_and_side_lines(plot, cons.street_side, cons.frontage)
+    setback_line = LineString(cons.red_line) if cons.red_line else street_lines
 
     placed = [o for o in objects if o["placed"]]
     geoms = [(o["type"], Polygon(o["polygon"])) for o in placed]
+    drives = [Polygon(o["drive"]) for o in placed if o.get("drive")]
 
     def area_of(types):
         return sum(g.area for t, g in geoms if t in types)
 
-    occupied = unary_union([g for _, g in geoms]).intersection(plot).area if geoms else 0.0
+    occupied = unary_union([*(g for _, g in geoms), *drives]).intersection(plot).area if geoms else 0.0
 
     overlap_count = spacing_violations = 0
     gaps = []
@@ -65,7 +67,8 @@ def compute_metrics(boundary, objects, cons: Constraints):
     house, garage, parking = first("house"), first("garage"), first("parking")
     toilet = first("toilet")
     dwellings = [g for t, g in geoms if t in ("house", "ger")]
-    requested = len(objects)
+    requested = sum(not obj.get("suggested") for obj in objects)
+    placed_requested = sum(not obj.get("suggested") for obj in placed)
     sun_blockers = [g for t, g in geoms if t in ("garage", "parking") or (t == "house" and g is not house)]
 
     m = {
@@ -80,15 +83,16 @@ def compute_metrics(boundary, objects, cons: Constraints):
         "green_pct": round(100 * area_of(("green",)) / land, 1),
         "open_area_pct": round(100 * (land - occupied) / land, 1),
         "requested_count": requested,
-        "placed_count": len(placed),
-        "placed_ratio": round(len(placed) / requested, 3) if requested else 0.0,
+        "placed_count": placed_requested,
+        "suggested_count": len(placed) - placed_requested,
+        "placed_ratio": round(placed_requested / requested, 3) if requested else float(bool(placed)),
         "overlap_count": overlap_count,
         "boundary_violations": boundary_violations,
         "spacing_violations": spacing_violations,
         "min_gap_m": round(min(gaps), 2) if gaps else None,
-        "house_to_street_m": dist(house, street_lines),
+        "house_to_street_m": dist(house, setback_line),
         "house_to_neighbor_m": dist(house, side_lines),
-        "garage_to_street_m": dist(garage, street_lines),
+        "garage_to_street_m": dist(garage, setback_line),
         "garage_to_neighbor_m": dist(garage, side_lines),
         "garage_to_house_m": round(garage.distance(house), 2) if garage is not None and house is not None else None,
         "parking_to_street_m": dist(parking, street_lines),

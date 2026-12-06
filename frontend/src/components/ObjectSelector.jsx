@@ -1,38 +1,63 @@
 // Step 2: choose which objects to place, their size, the street side and the rule set.
-import { STREET_SIDES, TYPE_INFO } from '../constants'
+import { replaceObject, STREET_SIDES, SUGGESTED_TYPES, TYPE_INFO } from '../constants'
+
+const MAIN_TYPES = new Set(['house', 'garage', 'green', 'garden'])
+
+function ObjectTable({ objects, update }) {
+  return <table className="objects-table">
+    <thead><tr><th></th><th>Байгууламж</th><th>Өргөн (м)</th><th>Урт (м)</th></tr></thead>
+    <tbody>{objects.map((object) => {
+      const info = TYPE_INFO[object.type]
+      return <tr key={object.type}>
+        <td><input type="checkbox" checked={object.enabled} aria-label={info.label}
+          onChange={(event) => update(object, 'enabled', event.target.checked)} /></td>
+        <td><span className="swatch" style={{ background: info.color }} />{info.label}</td>
+        <td><input type="number" min="0.5" step="any" aria-label={`${info.label} өргөн`} value={object.width}
+          data-object-width={object.type}
+          disabled={!object.enabled} onChange={(event) => update(object, 'width', event.target.value)} /></td>
+        <td><input type="number" min="0.5" step="any" aria-label={`${info.label} урт`} value={object.length}
+          disabled={!object.enabled || object.type === 'ger'} onChange={(event) => update(object, 'length', event.target.value)} /></td>
+      </tr>
+    })}</tbody>
+  </table>
+}
 
 export default function ObjectSelector({ objects, setObjects, rules, setRules, realPlot, streetChosen, onStreetChosen }) {
-  const update = (i, field, value) => {
-    const object = objects[i]
+  const update = (object, field, value) => {
     const next = { ...object, [field]: value }
     if (object.type === 'ger' && field === 'width') next.length = value
-    setObjects(objects.map((item, index) => index === i ? next : item))
+    setObjects(replaceObject(objects, next))
   }
   const set = (field, value) => setRules({ ...rules, [field]: value })
   const standard = rules.rules_mode === 'standard'
+  const extra = objects.filter(({ type }) => !MAIN_TYPES.has(type))
+  const extraCount = extra.filter(({ enabled }) => enabled).length
 
   return (
     <div>
-      <table className="objects-table">
-        <thead>
-          <tr><th></th><th>Объект</th><th>Өргөн (м)</th><th>Урт (м)</th></tr>
-        </thead>
-        <tbody>
-          {objects.map((o, i) => (
-            <tr key={o.type}>
-              <td><input type="checkbox" checked={o.enabled} aria-label={TYPE_INFO[o.type].label}
-                onChange={(e) => update(i, 'enabled', e.target.checked)} /></td>
-              <td><span className="swatch" style={{ background: TYPE_INFO[o.type].color }} />{TYPE_INFO[o.type].label}</td>
-              <td><input type="number" min="0.5" step="any" aria-label={`${TYPE_INFO[o.type].label} өргөн`} value={o.width}
-                disabled={!o.enabled} onChange={(e) => update(i, 'width', e.target.value)} /></td>
-              <td><input type="number" min="0.5" step="any" aria-label={`${TYPE_INFO[o.type].label} урт`} value={o.length}
-                disabled={!o.enabled || o.type === 'ger'} onChange={(e) => update(i, 'length', e.target.value)} /></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {objects.some((o) => o.type === 'ger' && o.enabled) &&
-        <p className="hint">Гэрийг боломжтой бол хойд хэсэгт, үүдийг урагш харуулж байрлуулна. Өргөн нь гэрийн голч.</p>}
+      <ObjectTable objects={objects.filter(({ type }) => MAIN_TYPES.has(type))} update={update} />
+      <details className="advanced-rules">
+        <summary>Нэмэлт байгууламж{extraCount > 0 && ` · ${extraCount} сонгосон`}</summary>
+        <ObjectTable objects={extra} update={update} />
+      </details>
+      <div className="row">
+        <label>Машины тоо
+          <select value={rules.vehicle_count} onChange={(event) => set('vehicle_count', Number(event.target.value))}>
+            {Array.from({ length: 9 }, (_, count) => <option key={count} value={count}>{count}</option>)}
+          </select>
+        </label>
+        <label className="check open-space"><input type="checkbox" checked={rules.fill_open_space}
+          onChange={(event) => set('fill_open_space', event.target.checked)} /> Сул зайд тохижилт санал болгох</label>
+      </div>
+      {rules.fill_open_space && <details className="advanced-rules">
+        <summary>Автомат саналын сонголт</summary>
+        {SUGGESTED_TYPES.map((type) => <label className="check" key={type}>
+          <input type="checkbox" checked={!rules.exclude_suggestions.includes(type)}
+            onChange={(event) => set('exclude_suggestions', event.target.checked
+              ? rules.exclude_suggestions.filter((item) => item !== type) : [...rules.exclude_suggestions, type])} />
+          {TYPE_INFO[type].label}
+        </label>)}
+      </details>}
 
       <div className="row">
         <label>
@@ -48,8 +73,8 @@ export default function ObjectSelector({ objects, setObjects, rules, setRules, r
         <label>
           Гудамжны төрөл
           <select value={rules.street_kind} onChange={(e) => set('street_kind', e.target.value)}>
-            <option value="street">Гудамж (байшин ≥5 м)</option>
-            <option value="access">Нэвтрэх зам (байшин ≥3 м)</option>
+            <option value="street">Гудамж</option>
+            <option value="access">Нэвтрэх зам</option>
           </select>
         </label>
       </div>
@@ -60,15 +85,6 @@ export default function ObjectSelector({ objects, setObjects, rules, setRules, r
         <input type="checkbox" checked={standard} onChange={(e) => set('rules_mode', e.target.checked ? 'standard' : 'custom')} />
         Дүрмийн үндсэн зайг ашиглах
       </label>
-      {standard ? (
-        <p className="hint">
-          Байшин гудамжны хилээс ≥5 м, нэвтрэх замын хилээс ≥3 м. Гараж замын хилээс ≥5 м.
-          Хөршийн хилээс байшин ≥3 м, гараж ≥1 м, байшин–гараж ≥6 м.
-          Боломжтой үед ногоон талбайг газрын 30% хүртэл томруулна.
-        </p>
-      ) : (
-        <p className="hint">Өөрийн тохиргоо: бүх хилээс ижил зай. Үр дүнг нормоор тусад нь шалгана.</p>
-      )}
       <div className="row">
         <label>
           Объект хоорондын зай (м)

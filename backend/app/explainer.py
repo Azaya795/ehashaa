@@ -12,7 +12,10 @@ import json
 from . import ai_client
 from .regulations import DOCS, RULES
 
-TYPE_MN = {"house": "Байшин", "garage": "Гараж", "parking": "Зогсоол", "green": "Ногоон талбай"}
+TYPE_MN = {"house": "Байшин", "garage": "Гараж", "parking": "Зогсоол", "green": "Зүлэг",
+           "ger": "Гэр", "greenhouse": "Хүлэмж", "toilet": "Модон жорлон", "garden": "Ногооны талбай",
+           "waste": "Хогийн савны цэг", "playground": "Тоглоомын талбай", "basketball": "Сагсны талбай",
+           "tank": "Усны сав"}
 
 
 # ---------------------------------------------------------------- template (no AI)
@@ -21,10 +24,15 @@ def template_explanation(layout):
     fails = [c for c in layout["compliance"] if c["status"] == "fail"]
     pros, cons, tips = [], [], []
 
-    if m["placed_ratio"] == 1:
+    if not m["requested_count"]:
+        if m["suggested_count"]:
+            pros.append(f"Сул зайд {m['suggested_count']} тохижилт санал болгосон")
+        else:
+            cons.append("Сул зайд тохирох байгууламж олдсонгүй")
+    elif m["placed_ratio"] == 1:
         pros.append("Сонгосон бүх объект талбайд багтсан")
     else:
-        missing = [TYPE_MN[o["type"]] for o in layout["objects"] if not o["placed"]]
+        missing = [TYPE_MN.get(o["type"], o["type"]) for o in layout["objects"] if not o["placed"] and not o.get("suggested")]
         cons.append(f"{', '.join(missing)} багтсангүй")
         tips.append("Багтаагүй объектын хэмжээг багасгах (жишиг байшин 50–130 м², UCS1101C)")
 

@@ -1,10 +1,32 @@
 // Draws a land plot and its objects as SVG.
 // Coordinates are meters; y grows down. The street can be on any side.
-// Optional: the uploaded cadastral image underneath, and dashed "buildable zone" outlines.
-import { GATE_INFO, TOILET_APRON, TYPE_INFO } from '../constants'
+import { useEffect, useRef, useState } from 'react'
+import { GATE_INFO, SLOPE_LABELS, TOILET_APRON, TYPE_INFO } from '../constants'
 import { footprintFrame } from '../footprint'
 
 const toPoints = (poly) => poly.map(([x, y]) => `${x},${y}`).join(' ')
+
+function SurfaceMarks({ object }) {
+  const { cx, cy, width, length } = footprintFrame(object)
+  const w = width / 2, d = length / 2
+  const transform = `translate(${cx} ${cy}) rotate(${object.rotation_deg ?? 0})`
+  if (object.type === 'basketball') return <g transform={transform} fill="none" stroke="#faf8ec" strokeWidth={.055}>
+    <rect x={-w * .9} y={-d * .9} width={w * 1.8} height={d * 1.8} />
+    <rect x={-w * .34} y={-d * .9} width={w * .68} height={d * .64} />
+    <path d={`M ${-w * .34} ${-d * .26} A ${w * .34} ${w * .34} 0 0 0 ${w * .34} ${-d * .26}`} />
+  </g>
+  if (object.type === 'garden' || object.vehicles > 1) {
+    const garden = object.type === 'garden'
+    const count = garden ? Math.min(10, Math.floor(width)) : object.vehicles - 1
+    return <g transform={transform} stroke={garden ? '#546538' : '#fffef1'} strokeWidth={garden ? .14 : .06}>
+      {Array.from({ length: count }, (_, index) => {
+        const x = -w + 2 * w * (index + 1) / (count + 1)
+        return <line key={index} x1={x} x2={x} y1={-d * .88} y2={d * .88} />
+      })}
+    </g>
+  }
+  return null
+}
 
 function SwingArcs({ gate, font, color }) {
   const { start, end, clearance, width_m, kind } = gate
@@ -22,9 +44,13 @@ function SwingArcs({ gate, font, color }) {
 }
 
 export default function LayoutView({
-  boundary, objects = [], streetSide = 'top', zones = null, image = null, showEdges = false,
-  showStreet = true, gate = null, gates = [], height = 320,
+  boundary, objects = [], streetSide = 'top', image = null, showEdges = false,
+  showStreet = true, gate = null, gates = [], height = 320, terrain, redLine, draftPoint, onPick,
 }) {
+  const svgRef = useRef(null)
+  const [keyboardPoint, setKeyboardPoint] = useState(null)
+  const picking = Boolean(onPick)
+  useEffect(() => { if (picking) svgRef.current?.focus() }, [picking])
   const xs = boundary.map((p) => p[0])
   const ys = boundary.map((p) => p[1])
   const minX = Math.min(...xs), maxX = Math.max(...xs)
@@ -52,9 +78,40 @@ export default function LayoutView({
   const sx = street.x + street.w / 2, sy = street.y + street.h / 2
   const northX = vb.x + vb.w - font * 1.1
   const northY = vb.y + font * 1.35
+  const slopeX = vb.x + font * 1.5, slopeY = vb.y + vb.h - font * 2
+  const steep = terrain?.grade_pct >= 9
+
+  function pick(event) {
+    const svg = event.currentTarget
+    const matrix = svg.getScreenCTM()
+    if (!matrix) return
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
+    if (point.x >= vb.x && point.x <= vb.x + vb.w && point.y >= vb.y && point.y <= vb.y + vb.h) {
+      onPick([Number(point.x.toFixed(3)), Number(point.y.toFixed(3))])
+    }
+  }
+
+  function movePoint(event) {
+    const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+    const move = moves[event.key]
+    const [lastX, lastY] = keyboardPoint ?? [minX, minY]
+    const x = Math.max(vb.x, Math.min(vb.x + vb.w, lastX))
+    const y = Math.max(vb.y, Math.min(vb.y + vb.h, lastY))
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onPick([x, y])
+    } else if (move) {
+      event.preventDefault()
+      const step = event.shiftKey ? size * .0075 : size * .03
+      setKeyboardPoint([Math.max(vb.x, Math.min(vb.x + vb.w, x + move[0] * step)),
+        Math.max(vb.y, Math.min(vb.y + vb.h, y + move[1] * step))])
+    }
+  }
 
   return (
-    <svg className="layout-svg" viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`} style={{ height }}>
+    <svg ref={svgRef} className={`layout-svg${picking ? ' pick-point' : ''}`} viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+      style={{ height }} onClick={picking ? pick : undefined} onKeyDown={picking ? movePoint : undefined}
+      tabIndex={picking ? 0 : undefined} aria-label={picking ? 'Сумтай товчоор цэгт очоод Enter дарна уу.' : 'Хашааны дээрээс харсан зураг'}>
       {/* original cadastral image, scaled to meters */}
       {image && (
         <image href={image.url} x={-image.offsetX} y={-image.offsetY} width={image.width} height={image.height}
@@ -69,18 +126,18 @@ export default function LayoutView({
       </text></>}
 
       {/* land plot */}
-      <polygon points={toPoints(boundary)} fill="#ecebdc" fillOpacity={image ? 0.35 : 1}
-        stroke="#765336" strokeWidth={size / 140} />
+      <polygon points={toPoints(boundary)} fill={steep ? '#eddcc4' : '#e9eedc'} fillOpacity={image ? 0.26 : 1}
+        stroke="#465b3e" strokeWidth={size / 170} />
+
+      {objects.filter((object) => object.placed && object.drive).map((object, index) =>
+        <polygon key={index} points={toPoints(object.drive)} fill="#d7d8ce" stroke="#898d85" strokeWidth={size / 460}>
+          <title>Зогсоол руу орох зам, маневрын зай</title>
+        </polygon>
+      )}
 
       {gates.map(({ kind, clearance }) =>
         <polygon key={kind} points={toPoints(clearance)} fill={GATE_INFO[kind].color} fillOpacity={0.15} />
       )}
-
-      {/* where the house may stand according to the norms */}
-      {zones?.house?.map((z, i) => (
-        <polygon key={i} points={toPoints(z)} fill="none" stroke="#c0392b" strokeWidth={size / 400}
-          strokeDasharray={`${size / 80} ${size / 120}`} />
-      ))}
 
       {/* edge lengths */}
       {showEdges &&
@@ -120,6 +177,8 @@ export default function LayoutView({
           const apron = o.type === 'toilet' ? footprintFrame(o) : null
           return (
             <g key={i}>
+              <title>{info.label} · {ger ? `Ø ${radius * 2} м` : `${o.width} × ${o.length} м`}
+                {o.vehicles ? ` · ${o.vehicles} машин` : ''}</title>
               {apron && <rect x={cx - apron.width / 2 - TOILET_APRON} y={cy - apron.length / 2 - TOILET_APRON}
                 width={apron.width + 2 * TOILET_APRON} height={apron.length + 2 * TOILET_APRON}
                 transform={`rotate(${o.rotation_deg ?? 0} ${cx} ${cy})`}
@@ -129,13 +188,10 @@ export default function LayoutView({
                 <line x1={cx - radius * .19} y1={cy + radius * .99} x2={cx + radius * .19}
                   y2={cy + radius * .99} stroke="#634a34" strokeWidth={font * .23} />
               </> : <polygon points={toPoints(o.polygon)} fill={info.color} fillOpacity={0.9} stroke="#333" strokeWidth={size / 300} />}
-              <text x={cx} y={cy} fontSize={font * .86} textAnchor="middle" fill="#111"
-                paintOrder="stroke" stroke="#f6f3e8" strokeWidth={font * .14} strokeLinejoin="round">
-                {info.label}
-              </text>
-              <text x={cx} y={cy + font * .97} fontSize={font * .73} textAnchor="middle" fill="#333"
-                paintOrder="stroke" stroke="#f6f3e8" strokeWidth={font * .14} strokeLinejoin="round">
-                {ger ? `Ø ${radius * 2} м` : `${o.width}×${o.length} м`}
+              {(['basketball', 'garden'].includes(o.type) || o.vehicles > 1) && <SurfaceMarks object={o} />}
+              <circle cx={cx} cy={cy} r={font * .45} fill="#fffefa" stroke="#435241" strokeWidth={font * .048} />
+              <text x={cx} y={cy} fontSize={font * .52} textAnchor="middle" dominantBaseline="central" fill="#222d24">
+                {i + 1}
               </text>
             </g>
           )
@@ -150,6 +206,23 @@ export default function LayoutView({
           <SwingArcs gate={opening} font={font} color={color} />
         </g>
       })}
+      {redLine && <g aria-label="Тэмдэглэсэн улаан шугам">
+        <polyline points={toPoints(redLine)} fill="none" stroke="#fffaf0" strokeWidth={font * .27} />
+        <polyline points={toPoints(redLine)} fill="none" stroke="#bd302f" strokeWidth={font * .17}
+          strokeDasharray={`${font * .52} ${font * .16}`} />
+      </g>}
+      {draftPoint && <circle cx={draftPoint[0]} cy={draftPoint[1]} r={font * .25} fill="#bd302f" />}
+      {picking && keyboardPoint && <circle cx={keyboardPoint[0]} cy={keyboardPoint[1]} r={font * .23}
+        fill="#fffdfa" stroke="#bd302f" strokeWidth={font * .11} />}
+      {terrain && <g aria-label={`${terrain.grade_pct}% налуу · ${SLOPE_LABELS[terrain.suitability]}`}>
+        <rect x={slopeX - font * .65} y={slopeY - font * .68} width={font * 4.15} height={font * 1.3}
+          rx={font * .2} fill="#fffdf5" stroke={steep ? '#b35137' : '#577350'} strokeWidth={font * .045} />
+        {terrain.downhill_deg != null && <path d={`M ${-font * .17} ${-font * .07} L 0 ${font * .25} ${font * .17} ${-font * .07} M 0 ${-font * .33} V ${font * .25}`}
+          transform={`translate(${slopeX} ${slopeY}) rotate(${-terrain.downhill_deg})`}
+          fill="none" stroke={steep ? '#ab412b' : '#365839'} strokeWidth={font * .095} strokeLinecap="round" />}
+        <text x={slopeX + font * .55} y={slopeY} dominantBaseline="central" fontSize={font * .53}
+          fill={steep ? '#953721' : '#365839'}>{terrain.grade_pct}% налуу</text>
+      </g>}
       <g aria-label="Хойд зүг">
         <text x={northX} y={northY} fontSize={font * .8} textAnchor="middle" fill="#3b4b3d">Х</text>
         <path d={`M ${northX} ${northY + font * .24} l ${font * .23} ${font * .7} l ${-font * .23} ${-font * .18} l ${-font * .23} ${font * .18} Z`}

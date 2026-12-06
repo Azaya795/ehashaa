@@ -13,12 +13,13 @@ CORNER_MARGIN = 0.55
 APPROACH_DEPTH = {"vehicle": 2.8, "pedestrian": 1.5}
 
 
-def plan_entrances(boundary, street_side, hint=None):
+def plan_entrances(boundary, street_side, hint=None, vehicle_count=None):
     polygon = to_polygon(boundary)
     usable = polygon.buffer(0.002)  # gate coordinates are rounded to millimeters
     outward_x, outward_y = SIDE_VECTORS[street_side]
     clockwise = not polygon.exterior.is_ccw
-    required = sum(GATE_WIDTHS.values()) + BETWEEN_GATES
+    orders = (("pedestrian",),) if vehicle_count == 0 else (("vehicle", "pedestrian"), ("pedestrian", "vehicle"))
+    required = sum(GATE_WIDTHS[kind] for kind in orders[0]) + BETWEEN_GATES * (len(orders[0]) - 1)
     anchor = Point(hint) if hint and all(isfinite(value) for value in hint) else None
 
     choices = []
@@ -39,15 +40,16 @@ def plan_entrances(boundary, street_side, hint=None):
         preferred = line.project(anchor) if anchor is not None else 0.6 * length
         edge_start = CORNER_MARGIN
         edge_end = length - required - CORNER_MARGIN
-        for order in (("vehicle", "pedestrian"), ("pedestrian", "vehicle")):
-            car_offset = GATE_WIDTHS["vehicle"] / 2 + (GATE_WIDTHS["pedestrian"] + BETWEEN_GATES if order[0] == "pedestrian" else 0)
-            preferred_start = max(edge_start, min(preferred - car_offset, edge_end))
+        for order in orders:
+            offset = next((sum(GATE_WIDTHS[g] + BETWEEN_GATES for g in order[:i]) + GATE_WIDTHS[kind] / 2
+                           for i, kind in enumerate(order) if kind == "vehicle"), GATE_WIDTHS["pedestrian"] / 2)
+            preferred_start = max(edge_start, min(preferred - offset, edge_end))
             for start in (preferred_start, edge_start, (edge_start + edge_end) / 2, edge_end):
                 gates = _gate_pair(order, start, (ax, ay), (direction_x, direction_y),
                                    (nx, ny), [index + 1, (index + 1) % len(boundary) + 1])
                 if not all(usable.covers(Polygon(gate["clearance"])) for gate in gates):
                     continue
-                cost = abs(start + car_offset - preferred) + 5 * (1 - facing)
+                cost = abs(start + offset - preferred) + 5 * (1 - facing)
                 if anchor is not None:
                     cost += anchor.distance(line)
                 else:

@@ -4,7 +4,7 @@ Mongolian building/planning rules used by SmartPlot AI (Member 1 + 4).
 Each rule keeps its source (document and clause) so the UI and the AI can cite it.
 
 IMPORTANT assumptions (shown to the user, too):
-  - The plot boundary on the street side is treated as the street "red line".
+  - Without an entered red line, frontage setbacks are preliminary estimates.
   - North is UP on the map (normal for cadastral maps).
   - Neighbour buildings are unknown, so rules about neighbour windows cannot be checked.
 """
@@ -80,6 +80,8 @@ RULES = {
 TYPICAL_HOUSES_M2 = [50, 60, 80, 100, 130]
 
 BUILDINGS = ("house", "garage", "ger", "greenhouse", "toilet")
+OPEN_USES = ("parking", "green", "garden", "waste", "playground", "basketball", "tank")
+PLAY_USES = {"basketball", "playground"}
 
 
 @dataclass
@@ -94,6 +96,7 @@ class Constraints:
     entrance_clearances: tuple = ()
     frontage: tuple = ()
     vehicle_gate: tuple = ()
+    red_line: tuple = ()
 
     def __post_init__(self):
         if self.mode == "standard":
@@ -108,15 +111,25 @@ class Constraints:
                 "ger": (house_street, 3.0),
                 "greenhouse": (5.0, 1.0),
                 "toilet": (5.0, 1.0),
+                "garden": (0.0, 0.5),
+                "waste": (0.0, 0.5),
+                "playground": (1.0, 1.0),
+                "basketball": (1.0, 1.0),
+                "tank": (0.0, 0.5),
             }
         else:
-            self.edge = {t: (self.setback, self.setback) for t in (*BUILDINGS, "parking", "green")}
+            self.edge = {t: (self.setback, self.setback) for t in (*BUILDINGS, *OPEN_USES)}
 
     def pair_gap(self, a, b):
         """Minimum distance between two objects of types a and b."""
         pair = {a, b}
         if "toilet" in pair and pair & {"house", "ger"}:
             return max(self.min_spacing, TOILET_DWELLING_DISTANCE)
+        # Layout allowances for separating vehicle movement and sanitary uses from play.
+        if pair & PLAY_USES and pair & {"waste", "toilet", "parking", "garage"}:
+            return max(self.min_spacing, 2.0)
+        if pair & {"garden", "greenhouse", "tank"} and pair & {"waste", "toilet"}:
+            return max(self.min_spacing, 3.0)
         if self.mode != "standard":
             return self.min_spacing
         if pair == {"house", "garage"}:

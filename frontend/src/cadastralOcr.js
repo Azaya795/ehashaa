@@ -1,9 +1,12 @@
 import { createWorker, PSM } from 'tesseract.js'
-import { chooseTable, emptyCorners, parseCoordinateLine, plausiblePartial, readMetadata } from './cadastralText'
+import { chooseTable, chooseWorldTable, emptyCorners, matchesPrintedArea, parseCoordinateLine, plausiblePartial, readMetadata } from './cadastralText'
+import { openImage } from './imageFile'
 
 const FULL_IMAGE = [0, 0, 1, 1]
 const PLACEMENT = { table: [0.68, 0.395, .26, .22], epsg: [0.68, .24, .19, .12], area: [.69, .758, .27, .105] }
 const COMPACT_TABLE = [0.68, 0.414, .225, .147]
+const LOWER_TABLE = [.67, .59, .32, .18]
+const PAGE_REGIONS = [[.43, 0, .57, 1], [0, .49, 1, .51], [0, 0, .57, 1]]
 
 function sourceCanvas(bitmap, rotation) {
   const canvas = document.createElement('canvas')
@@ -81,43 +84,64 @@ function scanRows(data) {
   }
   const horizontalLines = rows.map((row) => row.sort((a, b) => a.x0 - b.x0).map(({ text }) => text).join(' '))
   return [data.text.split('\n'), horizontalLines].map((lines) => lines.flatMap((line) => {
-    const parsed = parseCoordinateLine(line)
+    const parsed = parseCoordinateLine(line, true)
     return parsed ? [{ ...parsed, line }] : []
   }))
 }
 
 function mergeMetadata(current, next) {
-  return { epsg: current.epsg || next.epsg, printedArea: current.printedArea || next.printedArea }
+  return { epsg: current.epsg || next.epsg, printedArea: current.printedArea || next.printedArea,
+    local: current.local || next.local }
 }
 
 function report(scans, meta) {
-  const { table, ambiguous } = chooseTable(scans, meta.printedArea)
-  const partial = scans.map(plausiblePartial).filter(Boolean).sort((a, b) => b.length - a.length)[0]
+  const projected = scans.map((rows) => rows.filter(({ local }) => !local))
+  const world = chooseWorldTable(projected, meta)
+  const metric = !world.table && !world.ambiguous && meta.local && !meta.epsg
+  const candidates = metric ? scans.map((rows) => rows.filter(({ local }) => local)) : projected
+  const { table, ambiguous } = metric ? chooseTable(candidates, meta.printedArea) : world
+  const partial = candidates.map(plausiblePartial).filter(Boolean).sort((a, b) => b.length - a.length)[0]
   const corners = table?.points ?? (ambiguous ? null : partial) ?? emptyCorners()
-  const matchesArea = table && meta.printedArea && Math.abs(table.area - Number(meta.printedArea)) <= Math.max(3, Number(meta.printedArea) * .02)
+  const matchesArea = table && meta.printedArea && matchesPrintedArea(table.area, meta.printedArea)
   return {
     corners,
-    epsg: table?.geographic ? '4326' : meta.epsg,
+    epsg: table?.geographic ? '4326' : table?.local || (metric && partial) ? 'local' : meta.epsg,
     printedArea: meta.printedArea,
-    status: table ? (meta.printedArea && !matchesArea ? 'area_mismatch' : 'complete') : ambiguous ? 'ambiguous' : 'partial',
+    estimatedArea: table?.area,
+    status: table ? (meta.printedArea && !matchesArea ? 'area_mismatch' : 'complete')
+      : ambiguous ? 'ambiguous' : partial ? 'partial' : 'unreadable',
   }
 }
 
-export async function readCadastralNumbers(file, { region, rotation = 0, onProgress = () => {} } = {}) {
-  const root = new URL(import.meta.env.BASE_URL + 'ocr/', window.location.origin).href
-  const bitmap = await createImageBitmap(file)
+export async function readCadastralNumbers(file, { region, rotation = 0, signal, onProgress = () => {} } = {}) {
+  const root = new URL('ocr/', new URL(import.meta.env.BASE_URL, document.baseURI)).href
+  const bitmap = await openImage(file)
   let worker
+  let timeout
+  let rejectScan
+  let closed = false
+  const failed = new Promise((_, reject) => { rejectScan = reject })
+  const abort = () => rejectScan(new Error('OCR cancelled'))
   try {
+    signal?.throwIfAborted()
+    if (Math.min(bitmap.width, bitmap.height) < 180) return report([], {})
+    timeout = setTimeout(() => rejectScan(new Error('OCR timed out')), 45000)
+    signal?.addEventListener('abort', abort, { once: true })
     let source = sourceCanvas(bitmap, rotation)
-    worker = await createWorker('eng', 1, {
+    const startup = createWorker('eng', 1, {
       workerPath: root + 'worker.min.js',
       corePath: root + 'tesseract-core-lstm.wasm.js',
       langPath: root.slice(0, -1),
       workerBlobURL: false,
+      errorHandler: (error) => rejectScan(new Error(String(error))),
     })
+    startup.then((started) => { if (closed) started.terminate() }, () => {})
+    worker = await Promise.race([startup, failed])
     const scan = async (area, mode, target, contrast = false) => {
-      await worker.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1', user_defined_dpi: '200' })
-      return (await worker.recognize(prepare(source, area, target, contrast), { rotateAuto: true }, { text: true, blocks: true })).data
+      await Promise.race([worker.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1', user_defined_dpi: '200' }), failed])
+      return (await Promise.race([
+        worker.recognize(prepare(source, area, target, contrast), { rotateAuto: area === FULL_IMAGE }, { text: true, blocks: true }), failed,
+      ])).data
     }
     onProgress('Хүснэгт болон солбицлын код хайж байна…')
     const page = await scan(FULL_IMAGE, PSM.AUTO, 2300)
@@ -186,9 +210,27 @@ export async function readCadastralNumbers(file, { region, rotation = 0, onProgr
         scans.push(...scanRows(contrastField))
       }
     }
+    if (report(scans, meta).status !== 'complete') {
+      const lower = await scan(LOWER_TABLE, PSM.SINGLE_BLOCK, 1300)
+      scans.push(...scanRows(lower))
+      meta = mergeMetadata(meta, readMetadata(lower.text))
+    }
+    if (report(scans, meta).status !== 'complete') {
+      onProgress('Жижиг бичвэртэй хэсгүүдийг томруулж уншиж байна…')
+      for (const area of PAGE_REGIONS) {
+        const detail = await scan(area, PSM.SPARSE_TEXT, 1950)
+        scans.push(...scanRows(detail))
+        meta = mergeMetadata(meta, readMetadata(detail.text))
+        const next = report(scans, meta)
+        if (next.status === 'complete' && next.epsg) break
+      }
+    }
     return report(scans, meta)
   } finally {
-    bitmap.close()
+    closed = true
+    clearTimeout(timeout)
+    signal?.removeEventListener('abort', abort)
+    bitmap.close?.()
     if (worker) await worker.terminate()
   }
 }

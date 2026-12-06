@@ -25,6 +25,7 @@ test('normalizes scanned UTM cells and recovers row punctuation', () => {
   assert.deepEqual(table.points[1], ['512360.00', '4987654.50'])
   assert.deepEqual(parseCoordinateLine('4987654 512340').point, ['512340', '4987654'])
   assert.deepEqual(parseCoordinateLine('1  S1234000  $28765450  20.00').point, ['512340.00', '5287654.50'])
+  assert.deepEqual(parseCoordinateLine('1 512340, 4987654').point, ['512340', '4987654'])
 })
 
 test('recognizes decimal longitude and latitude in both column orders', () => {
@@ -34,6 +35,18 @@ test('recognizes decimal longitude and latitude in both column orders', () => {
     explicitDecimals: 2,
   })
   assert.equal(parseCoordinateLine('Other details 50000 / 1234'), null)
+})
+
+test('reads a numbered table of internal meters and the OCR spelling of square meters', () => {
+  const lines = ['P1 0.00 0.00', 'P2 32,00 0.00', 'P3 32.00 24.00', 'P4 0.00 24.00']
+  assert.equal(parseCoordinateLine(lines[1]), null)
+  const rows = lines.map((line) => ({ ...parseCoordinateLine(line, true), line }))
+  const meta = readMetadata('Tan6ait 768 m?\n3yyH X (m)\nXo#a Y (m)')
+  assert.deepEqual(meta, { epsg: '', printedArea: '768', local: true })
+  const { table } = chooseTable([rows], meta.printedArea)
+  assert.equal(table.area, 768)
+  assert.equal(table.local, true)
+  assert.deepEqual(table.points[1], ['32.00', '0.00'])
 })
 
 test('does not silently choose between multiple plots without matching area', () => {

@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import ai_client, cadastral, database, explainer, image_utils, rag
 from .compliance import check_compliance
 from .entrances import plan_entrances
+from .infrastructure import assess_infrastructure, with_water_storage
 from .layout_generator import available_sizes, buildable_zones, generate_layouts
 from .metrics import compute_metrics, rule_score
 from .ml import predictor
@@ -73,6 +74,8 @@ def plot_from_coordinates(req: CadastralRequest):
 @app.post("/api/plots/site-context")
 def site_context(req: CadastralRequest):
     try:
+        if req.epsg == "local":
+            raise PlotError("Газрын өндөржилт, ойролцоох зам хайхад байршлын солбицол хэрэгтэй.")
         return cadastral.site_context(cadastral.coordinate_plot(req))
     except PlotError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -96,30 +99,44 @@ def boundary_from_pixels(req: PixelBoundaryRequest):
 @app.post("/api/boundary/detect")
 async def boundary_detect(file: UploadFile = File(...)):
     """OpenCV SUGGESTION of boundary points in pixels. The user should check/edit them."""
-    if file.content_type not in ("image/png", "image/jpeg"):
-        raise HTTPException(status_code=400, detail="Only JPG or PNG images are supported.")
+    if file.content_type not in ("image/png", "image/jpeg", "image/webp", "application/octet-stream"):
+        raise HTTPException(status_code=400, detail="JPG, PNG эсвэл WebP зураг оруулна уу.")
     try:
-        return image_utils.detect_boundary(await file.read())
+        limit = 15 * 1024 * 1024
+        contents = await file.read(limit + 1)
+        if len(contents) > limit:
+            raise HTTPException(status_code=413, detail="15 МБ хүртэлх зураг оруулна уу.")
+        return image_utils.detect_boundary(contents)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
 
 def _frontage(req):
-    entrances = plan_entrances(req.boundary, req.street_side, req.gate_hint)
+    entrances = plan_entrances(req.boundary, req.street_side, req.gate_hint, req.vehicle_count)
     vehicle = next((gate for gate in entrances["gates"] if gate["kind"] == "vehicle"), None)
-    frontage = tuple(req.boundary[index - 1] for index in vehicle["edge"]) if vehicle else ()
+    gate = vehicle or next(iter(entrances["gates"]), None)
+    frontage = tuple(req.boundary[index - 1] for index in gate["edge"]) if gate else ()
     cons = Constraints(mode=req.rules_mode, street_side=req.street_side, street_kind=req.street_kind,
                        min_spacing=req.min_spacing, setback=req.setback,
                        entrance_clearances=tuple(gate["clearance"] for gate in entrances["gates"]),
-                       frontage=frontage, vehicle_gate=tuple(vehicle["point"]) if vehicle else ())
+                       frontage=frontage, vehicle_gate=tuple(vehicle["point"]) if vehicle else (),
+                       red_line=req.red_line or ())
     return entrances, cons
+
+
+def _requested_objects(req):
+    objects = [item.model_dump() for item in req.objects if item.type != "parking" or req.vehicle_count is None]
+    if req.vehicle_count:
+        objects.append({"type": "parking", "width": 2.5 * req.vehicle_count, "length": 5.0,
+                        "vehicles": req.vehicle_count})
+    return objects
 
 
 @app.post("/api/layouts/fit")
 def fit(req: FitRequest):
     try:
         entrances, cons = _frontage(req)
-        measurements = available_sizes(req.boundary, [item.model_dump() for item in req.objects], cons)
+        measurements = available_sizes(req.boundary, _requested_objects(req), cons, req.infrastructure)
         return {**measurements, "entrances": entrances, "toilet_source_url": TOILET_SOURCE_URL}
     except PlotError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -133,18 +150,22 @@ def generate(req: GenerateRequest, use_ai: bool = False):
         raise HTTPException(status_code=400, detail=str(exc))
 
     entrances, cons = _frontage(req)
-    objects = [o.model_dump() for o in req.objects]
+    objects = with_water_storage(_requested_objects(req), req.infrastructure)
+    if not objects and not req.fill_open_space:
+        raise HTTPException(status_code=422, detail="Байрлуулах зүйл сонгоно уу.")
 
     # 1) GEOMETRY: generate alternatives (rule-based search, not ML)
-    layouts = generate_layouts(req.boundary, objects, cons)
+    layouts = generate_layouts(req.boundary, objects, cons, req.fill_open_space, req.exclude_suggestions)
 
     # 2) MEASURE + check Mongolian norms + transparent rule score
     for layout in layouts:
         m = compute_metrics(req.boundary, layout["objects"], cons)
-        items, summary = check_compliance(m, layout["objects"], req.street_kind)
+        items, summary = check_compliance(m, layout["objects"], req.street_kind, entered_red_line=bool(req.red_line))
+        parking = next((obj for obj in layout["objects"] if obj["type"] == "parking" and obj["placed"]), None)
+        m["parking_spaces"] = parking.get("vehicles") if parking else 0
         m["norm_fail_count"] = summary["failed"]
         layout.update(metrics=m, compliance=items, compliance_summary=summary,
-                      rule_score=rule_score(m, summary))
+                      rule_score=rule_score(m, summary), infrastructure=assess_infrastructure(layout["objects"], req.infrastructure))
 
     # 3) ML: trained model scores each layout (if a model has been trained)
     ml_scores = predictor.predict([l["metrics"] for l in layouts])
@@ -160,7 +181,8 @@ def generate(req: GenerateRequest, use_ai: bool = False):
         layout["rank"] = rank
 
     assumptions = [
-        f"Газрын {SIDE_MN[req.street_side]} тал гудамжинд гарна гэж үзэж, тэр талын хилээс барилгын зайг тооцов.",
+        "Барилгын зайг оруулсан улаан шугамаас тооцов. Шугамын мэдээллийг батлагдсан зурагтай тулгана."
+        if req.red_line else f"Газрын {SIDE_MN[req.street_side]} талын хилээс төлөвлөлтийн нөөц зай тооцов. Албан улаан шугамыг нягтална.",
         "Зургийн дээд тал хойд зүг гэж үзэв (нарны тал = доод тал).",
         "Хөршийн барилга, мод, барилгын өндрийн мэдээлэл байхгүй тул R10–R12-ыг шалгаагүй.",
         "R5 (6 м) нь байшингийн гараж руу харсан хананд цонх байна гэж үзсэн.",
@@ -187,6 +209,8 @@ def generate(req: GenerateRequest, use_ai: bool = False):
         "rules_mode": req.rules_mode,
         "buildable_zones": buildable_zones(req.boundary, cons),
         "entrances": entrances,
+        "red_line": req.red_line,
+        "vehicle_count": req.vehicle_count,
         "assumptions": assumptions,
         "layouts": sorted(layouts, key=lambda l: l["rank"]),
         "overall": overall,

@@ -1,35 +1,47 @@
 // Upload a map image, click the plot corners, calibrate the scale,
 // then send everything to the backend to get the boundary in meters.
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
+import { IMPORT_RETRY } from '../constants'
 
-export default function BoundaryEditor({ onPlot }) {
+export default function BoundaryEditor({ onPlot, initialFile }) {
   const svgRef = useRef(null)
-  const [file, setFile] = useState(null)
+  const [file, setFile] = useState(initialFile)
   const [image, setImage] = useState(null) // { url, w, h }
   const [mode, setMode] = useState('boundary') // 'boundary' | 'calibrate'
   const [points, setPoints] = useState([])
+  const [alternatives, setAlternatives] = useState([])
   const [calib, setCalib] = useState([])
   const [distance, setDistance] = useState('')
   const [drag, setDrag] = useState(null)
   const [msg, setMsg] = useState(null)
   const [busy, setBusy] = useState(false)
 
-  function onFile(e) {
-    const f = e.target.files[0]
-    if (!f) return
-    if (!['image/png', 'image/jpeg'].includes(f.type)) {
-      setMsg({ error: true, text: 'Зөвхөн JPG эсвэл PNG зураг оруулна уу.' })
+  useEffect(() => {
+    if (!file) return
+    let active = true
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => { if (active) setImage({ file, url, w: img.naturalWidth, h: img.naturalHeight }) }
+    img.onerror = () => { if (active) setMsg({ error: true, text: IMPORT_RETRY }) }
+    img.src = url
+    return () => { active = false; URL.revokeObjectURL(url) }
+  }, [file])
+
+  function onFile(event) {
+    const selected = event.target.files[0]
+    event.target.value = ''
+    if (!selected) return
+    if (selected.size > 15 * 1024 * 1024 || !/\.(png|webp|jpe?g)$/i.test(selected.name)) {
+      setMsg({ error: true, text: '15 МБ хүртэлх JPG, PNG эсвэл WebP зураг оруулна уу.' })
       return
     }
-    const url = URL.createObjectURL(f)
-    const img = new Image()
-    img.onload = () => setImage({ url, w: img.naturalWidth, h: img.naturalHeight })
-    img.src = url
-    setFile(f)
+    setFile(selected)
     setPoints([])
     setCalib([])
+    setAlternatives([])
     setMsg(null)
+    setMode('boundary')
   }
 
   // Mouse position -> image pixel coordinates (works at any zoom level).
@@ -39,12 +51,15 @@ export default function BoundaryEditor({ onPlot }) {
     pt.x = e.clientX
     pt.y = e.clientY
     const p = pt.matrixTransform(svg.getScreenCTM().inverse())
-    return [Math.round(p.x), Math.round(p.y)]
+    return [Math.round(Math.max(0, Math.min(image.w, p.x))), Math.round(Math.max(0, Math.min(image.h, p.y)))]
   }
 
   function onClick(e) {
     const p = toImagePoint(e)
-    if (mode === 'boundary') setPoints([...points, p])
+    if (mode === 'boundary') {
+      setAlternatives([])
+      setPoints([...points, p])
+    }
     else setCalib(calib.length >= 2 ? [p] : [...calib, p])
   }
 
@@ -60,8 +75,10 @@ export default function BoundaryEditor({ onPlot }) {
     setMsg(null)
     try {
       const r = await api.detect(file)
-      setPoints(r.points.map(([x, y]) => [Math.round(x), Math.round(y)]))
-      setMsg({ text: 'OpenCV хил санал болголоо. Цэгүүдийг шалгаад шаардлагатай бол чирж засна уу.' })
+      setPoints(r.points)
+      setAlternatives(r.alternatives ?? [])
+      setMsg({ text: r.alternatives?.length ? 'Хоёр өөр шугам илэрлээ. Баримт дээрх кадастрын хилийг сонгоно уу.'
+        : 'Санал болгосон булангуудыг эх зурагтай тулгаад масштабаа тохируулна уу.' })
     } catch (err) {
       setMsg({ error: true, text: err.message })
     } finally {
@@ -82,10 +99,10 @@ export default function BoundaryEditor({ onPlot }) {
       onPlot({
         boundary: r.boundary, area: r.area, source: 'image', name: file.name,
         // everything needed to draw the layout ON TOP of this image (in meters)
-        image: { url: image.url, width: image.w * r.meters_per_pixel, height: image.h * r.meters_per_pixel,
+        image: { url: URL.createObjectURL(file), width: image.w * r.meters_per_pixel, height: image.h * r.meters_per_pixel,
                  offsetX: r.image_offset_m[0], offsetY: r.image_offset_m[1] },
       })
-      setMsg({ text: `Хил батлагдлаа: ${r.area} м² (1 pixel = ${r.meters_per_pixel} м)` })
+      setMsg({ text: `Хилийн тооцоо ${r.area} м².` })
     } catch (err) {
       setMsg({ error: true, text: err.message })
     } finally {
@@ -98,9 +115,9 @@ export default function BoundaryEditor({ onPlot }) {
 
   return (
     <div className="boundary-editor">
-      <input type="file" accept="image/png,image/jpeg" onChange={onFile} />
+      <input type="file" aria-label="Хил зурах газрын зураг" accept="image/png,image/jpeg,image/webp" onChange={onFile} disabled={busy} />
 
-      {image && (
+      {image && image.file === file && (
         <>
           <div className="toolbar">
             <button className={mode === 'boundary' ? 'active' : ''} onClick={() => setMode('boundary')}>
@@ -109,14 +126,14 @@ export default function BoundaryEditor({ onPlot }) {
             <button className={mode === 'calibrate' ? 'active' : ''} onClick={() => setMode('calibrate')}>
               2. Масштаб (2 цэг)
             </button>
-            <button onClick={autoDetect} disabled={busy}>Автоматаар илрүүлэх (OpenCV)</button>
+            <button onClick={autoDetect} disabled={busy}>Хил автоматаар олох</button>
             <button onClick={() => setPoints(points.slice(0, -1))} disabled={!points.length}>Сүүлийн цэг устгах</button>
-            <button onClick={() => { setPoints([]); setCalib([]) }}>Цэвэрлэх</button>
+            <button onClick={() => { setPoints([]); setCalib([]); setAlternatives([]) }}>Цэвэрлэх</button>
           </div>
           <p className="hint">
             {mode === 'boundary'
-              ? 'Газрын булангуудыг дарааллаар нь дарна уу. Цэгийг чирж засах боломжтой. Дээд тал нь гудамж гэж тооцогдоно.'
-              : 'Зураг дээрх масштабын шугам эсвэл хэмжээ нь мэдэгдэх хананы 2 үзүүрийг дарж, бодит зайг метрээр оруулна уу.'}
+              ? 'Дээрээс эгц авсан зурагт газрын булангуудыг дарааллаар дарна уу.'
+              : 'Зай нь мэдэгдэх хоёр цэгийг дараад бодит хэмжээг оруулна уу.'}
           </p>
 
           <svg
@@ -129,6 +146,9 @@ export default function BoundaryEditor({ onPlot }) {
             onPointerLeave={() => setDrag(null)}
           >
             <image href={image.url} width={image.w} height={image.h} />
+            {alternatives.map((ring, index) => <polygon key={index} points={ring.map((p) => p.join(',')).join(' ')}
+              fill="none" stroke={index === 0 ? '#217f8c' : '#ab5130'} strokeWidth={r / 2}
+              strokeDasharray={index === 0 ? undefined : r} />)}
             {points.length > 1 && (
               <polygon points={points.map((p) => p.join(',')).join(' ')} fill="rgba(42,157,143,0.25)" stroke="#2a9d8f" strokeWidth={r / 2} />
             )}
@@ -148,6 +168,11 @@ export default function BoundaryEditor({ onPlot }) {
                 onPointerDown={(e) => { e.stopPropagation(); setDrag({ kind: 'c', i }) }} />
             ))}
           </svg>
+          {alternatives.length > 0 && <div className="upload-row">
+            {alternatives.map((ring, index) => <button key={index} onClick={() => { setPoints(ring); setAlternatives([]); setMsg(null) }}>
+              {index === 0 ? 'Цэнхэр шугам' : 'Улбар шугам'}
+            </button>)}
+          </div>}
 
           <div className="row">
             <label>
@@ -158,15 +183,9 @@ export default function BoundaryEditor({ onPlot }) {
               Хил батлах
             </button>
           </div>
-          {!canConfirm && (
-            <p className="hint">
-              Шаардлага: хилийн ≥3 цэг ({points.length}), масштабын 2 цэг ({calib.length}/2), бодит зай.
-              Масштабгүй зургаас метр тооцох боломжгүй.
-            </p>
-          )}
         </>
       )}
-      {msg && <p className={msg.error ? 'error' : 'ok'}>{msg.text}</p>}
+      {msg && <p role={msg.error ? 'alert' : 'status'} className={msg.error ? 'error' : 'ok'}>{msg.text}</p>}
     </div>
   )
 }

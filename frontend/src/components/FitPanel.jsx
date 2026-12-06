@@ -7,7 +7,7 @@ export default function FitPanel({ fit, invalidSize, rules, objects, onSize }) {
   const data = fit?.data
   return (
     <section className="fit-panel" aria-labelledby="fit-heading">
-      <h3 id="fit-heading">Энэ хашаанд багтах хэмжээ</h3>
+      <h3 id="fit-heading" className="visually-hidden">Энэ хашаанд багтах хэмжээ</h3>
       {invalidSize ? <p className="hint">Сонгосон зүйлсийн өргөн, уртыг 0.5–200 м хооронд оруулна уу.</p>
         : fit?.error ? <p className="hint" role="status">Хэмжээний тооцоо амжилтгүй. Газрын хил болон оруулсан зайн утгыг шалгана уу.</p>
           : !data ? <p className="hint" role="status">Хил, зай, сонгосон зүйлсийг шалгаж байна…</p>
@@ -19,7 +19,7 @@ export default function FitPanel({ fit, invalidSize, rules, objects, onSize }) {
               <p className="hint">Хэмжээ тус бүрийг сонгосон бусад зүйлтэй хамт шалгав.
                 Хэмжээн дээр дарж төлөвлөгөөнд оруулна.</p>
               {data.entrances.status === 'short_frontage' &&
-                <p className="error small" role="status">Хоёр хаалганд тохирох хэсэг олдсонгүй. Нэг шулуун хилд
+                <p className="error small" role="status">Орцод тохирох хэсэг олдсонгүй. Нэг шулуун хилд
                   {' '}{format(data.entrances.required_edge_m)} м болон дотогш нээгдэх зай шаардлагатай.</p>}
               <ul className="fit-options">
                 {objects.map((object) => {
