@@ -20,6 +20,8 @@ DOCS = {
 }
 
 TOILET_DWELLING_DISTANCE = 8.0
+TOILET_WELL_DISTANCE = 25.0
+NEIGHBOR_WINDOW_DISTANCE = 6.0  # R11
 TOILET_APRON_M = 0.5  # MNS 5924:2015 §6.5.1
 TOILET_SOURCE_URL = "https://baigal.gs.gov.mn/wp-content/uploads/2023/06/MNS-5924-FULL.pdf#page=10"
 
@@ -74,13 +76,16 @@ RULES = {
     "R14": {"title": "Нүхэн жорлонгийн орчны нөхцөл",
             "source": "MNS 5924:2015 §6.8, §7.4, §8.3–8.4",
             "text": "Үерийн ус буудаг болон нийтийн эзэмшлийн газрыг хасаж, усны цэг, хөрс, хөршийн барилга ба ноёлох салхины чиглэлийг нягтална."},
+    "R15": {"title": "Нүхэн жорлонгоос худаг хүртэл 25 м",
+            "source": "MNS 5924:2015 §8.4, Хүснэгт 2",
+            "text": "Нүхэн жорлонгоос ус түгээх цэг ба гүний худаг хүртэл 25 м-ээс багагүй зай барина."},
 }
 
 # Typical house footprints from the reference designs (UCS1101C figures 3-14), m².
 TYPICAL_HOUSES_M2 = [50, 60, 80, 100, 130]
 
 BUILDINGS = ("house", "garage", "ger", "greenhouse", "toilet")
-OPEN_USES = ("parking", "green", "garden", "waste", "playground", "basketball", "tank")
+OPEN_USES = ("parking", "green", "garden", "waste", "playground", "basketball", "tank", "well")
 PLAY_USES = {"basketball", "playground"}
 
 
@@ -97,6 +102,7 @@ class Constraints:
     frontage: tuple = ()
     vehicle_gate: tuple = ()
     red_line: tuple = ()
+    neighbors: tuple = ()           # neighbour building polygons from OpenStreetMap -> rule R11
 
     def __post_init__(self):
         if self.mode == "standard":
@@ -116,6 +122,7 @@ class Constraints:
                 "playground": (1.0, 1.0),
                 "basketball": (1.0, 1.0),
                 "tank": (0.0, 0.5),
+                "well": (1.0, 1.0),
             }
         else:
             self.edge = {t: (self.setback, self.setback) for t in (*BUILDINGS, *OPEN_USES)}
@@ -125,6 +132,8 @@ class Constraints:
         pair = {a, b}
         if "toilet" in pair and pair & {"house", "ger"}:
             return max(self.min_spacing, TOILET_DWELLING_DISTANCE)
+        if pair == {"toilet", "well"}:
+            return max(self.min_spacing, TOILET_WELL_DISTANCE)  # R15
         # Layout allowances for separating vehicle movement and sanitary uses from play.
         if pair & PLAY_USES and pair & {"waste", "toilet", "parking", "garage"}:
             return max(self.min_spacing, 2.0)

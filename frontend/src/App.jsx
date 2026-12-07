@@ -13,6 +13,8 @@ import RulesAsk from './components/RulesAsk'
 import { AI_NAMES, DEFAULT_OBJECTS, GATE_INFO, replaceObject, SLOPE_LABELS, SUGGESTED_TYPES, TYPE_INFO } from './constants'
 
 const PlotScene = lazy(() => import('./components/PlotScene'))
+const MapDraw = lazy(() => import('./components/MapDraw'))
+const RatingPage = lazy(() => import('./components/RatingPage'))
 
 const DEMO_BOUNDARY = [[0, 0], [38, 0], [41, 26], [2, 29]]
 const rectangle = (type, x, y, width, length) => ({
@@ -37,6 +39,9 @@ const DEMO_GATES = [
 ]
 const NO_GATES = []
 const NO_OBJECTS = []
+const NO_NEIGHBORS = []
+// Narrow service roads only need the 3 m setback (R1); anything else is treated as a street (5 m).
+const ACCESS_ROADS = ['service', 'track', 'living_street']
 const CARDINAL = { top: 'Хойд', right: 'Зүүн', bottom: 'Өмнөд', left: 'Баруун' }
 const BEARINGS = ['хойд', 'зүүн хойд', 'зүүн', 'зүүн өмнөд', 'өмнөд', 'баруун өмнөд', 'баруун', 'баруун хойд']
 const fmt = new Intl.NumberFormat('mn-MN', { maximumFractionDigits: 2 })
@@ -48,7 +53,7 @@ function requestsLayout(objects, rules) {
     || (rules.fill_open_space && rules.exclude_suggestions.length < SUGGESTED_TYPES.length)
 }
 
-function layoutRequest(plot, objects, rules, gateHint, redLine, infrastructure) {
+function layoutRequest(plot, objects, rules, gateHint, redLine, infrastructure, neighbors) {
   return {
     boundary: plot.boundary,
     objects: objects.filter((item) => item.enabled)
@@ -58,6 +63,7 @@ function layoutRequest(plot, objects, rules, gateHint, redLine, infrastructure) 
     setback: Number(rules.setback),
     gate_hint: gateHint,
     red_line: redLine,
+    neighbors,
     infrastructure: { ...infrastructure, irrigation_rate: Number(infrastructure.irrigation_rate),
       storage_days: Number(infrastructure.storage_days) },
   }
@@ -82,7 +88,7 @@ function SiteSummary({ site, onUseAccess, adopted }) {
           Гарц, нэвтрэх эрхийг газар дээр нягтална.
         </p>
         <button type="button" onClick={() => onUseAccess(access)} disabled={adopted}>
-          {adopted ? 'Орцод сонгосон' : 'Энэ талыг орцод сонгох'}
+          {adopted ? 'Орцыг энэ талд автоматаар гаргасан' : 'Энэ талыг орцод сонгох'}
         </button>
       </> : <p className="hint">
         {access.status === 'unavailable' ? 'Замын мэдээлэл авах боломжгүй байна.' : 'Хилийн дагуу машинтай холбогдох боломжит тал илрээгүй.'}
@@ -107,6 +113,8 @@ export default function App() {
   const [plot, setPlot] = useState(null)
   const [site, setSite] = useState(null)
   const [adopted, setAdopted] = useState(false)
+  const [useNeighbors, setUseNeighbors] = useState(true)
+  const [trainingNote, setTrainingNote] = useState(null)
   const [objects, setObjects] = useState(DEFAULT_OBJECTS)
   const [rules, setRules] = useState({
     rules_mode: 'standard', street_side: 'top', street_kind: 'street', min_spacing: 2, setback: 1.5,
@@ -123,7 +131,7 @@ export default function App() {
   const [result, setResult] = useState(null)
   const [fit, setFit] = useState(null)
   const [selectedId, setSelectedId] = useState(null)
-  const [view, setView] = useState('3d')
+  const [view, setView] = useState('map')
   const [onImage, setOnImage] = useState(true)
   const [loading, setLoading] = useState(false)
   const [explaining, setExplaining] = useState(false)
@@ -132,7 +140,9 @@ export default function App() {
   const workspace = useRef(null)
   const objectControls = useRef(null)
   const waterSettings = useRef(null)
+  const streetTouched = useRef(false) // the user picked the street side before OpenStreetMap answered
   const gateHint = adopted ? site?.access.point : null
+  const neighbors = (useNeighbors && site?.neighbors) || NO_NEIGHBORS
   const invalidSize = objects.some(({ enabled, width, length }) => enabled && [width, length].some((value) =>
     !Number.isFinite(Number(value)) || Number(value) < 0.5 || Number(value) > 200))
   const invalidWater = Number(infrastructure.irrigation_rate) <= 0 || Number(infrastructure.irrigation_rate) > 40
@@ -147,7 +157,12 @@ export default function App() {
     if (plot?.source !== 'coordinates') return
     let cancelled = false
     api.siteContext(plot.request)
-      .then((data) => { if (!cancelled) setSite(data) })
+      .then((data) => {
+        if (cancelled) return
+        clearResult() // plans made before the neighbours were known are out of date
+        setSite(data)
+        if (data.access.status === 'candidate' && !streetTouched.current) adoptAccess(data.access)
+      })
       .catch(() => { if (!cancelled) setSite({ terrain: { status: 'unavailable' }, access: { status: 'unavailable' } }) })
     return () => { cancelled = true }
   }, [plot])
@@ -156,12 +171,12 @@ export default function App() {
     if (!plot || !streetChosen || invalidSize || invalidWater) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
-      api.fit(layoutRequest(plot, objects, rules, gateHint, redLine, infrastructure), controller.signal)
+      api.fit(layoutRequest(plot, objects, rules, gateHint, redLine, infrastructure, neighbors), controller.signal)
         .then((data) => { if (!controller.signal.aborted) setFit({ data }) })
         .catch(() => { if (!controller.signal.aborted) setFit({ error: true }) })
     }, 350)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [plot, streetChosen, invalidSize, invalidWater, objects, rules, gateHint, redLine, infrastructure])
+  }, [plot, streetChosen, invalidSize, invalidWater, objects, rules, gateHint, redLine, infrastructure, neighbors])
 
   function clearResult() {
     runId.current += 1
@@ -182,6 +197,9 @@ export default function App() {
     setShowSlope(true)
     setMeasuredGrade(EMPTY_GRADE)
     setStreetChosen(value.source !== 'coordinates')
+    streetTouched.current = false
+    setTrainingNote(null)
+    if (!value.drawn) setView((current) => value.lonlat ? current : current === 'map' ? '3d' : current)
     setPlot(value)
   }
 
@@ -202,16 +220,28 @@ export default function App() {
     if (next.street_side !== rules.street_side) {
       setAdopted(false)
       setStreetChosen(true)
+      streetTouched.current = true
     }
     clearResult()
     setRules(next)
   }
 
-  function useAccess(access) {
+  function adoptAccess(access) {
     clearResult()
-    setRules((current) => ({ ...current, street_side: access.side, street_kind: 'access' }))
+    setRules((current) => ({ ...current, street_side: access.side,
+      street_kind: ACCESS_ROADS.includes(access.road_type) ? 'access' : 'street' }))
     setAdopted(true)
     setStreetChosen(true)
+  }
+
+  async function addTrainingPlot() {
+    setTrainingNote('Хадгалж байна…')
+    try {
+      const { id, count } = await api.saveTrainingPlot(plot.request)
+      setTrainingNote(`${id} хадгаллаа. Нийт ${count} хашаа.`)
+    } catch (error) {
+      setTrainingNote(error.message)
+    }
   }
 
   function selectSize(type, { width, length }) {
@@ -245,7 +275,7 @@ export default function App() {
     setLoading(true)
     setError(null)
     try {
-      const data = await api.generate(layoutRequest(plot, nextObjects, nextRules, gateHint, redLine, infrastructure), false)
+      const data = await api.generate(layoutRequest(plot, nextObjects, nextRules, gateHint, redLine, infrastructure, neighbors), false)
       if (id !== runId.current) return
       setResult(data)
       setSelectedId(data.layouts[0]?.id)
@@ -297,6 +327,8 @@ export default function App() {
             onClick={() => setPage('plan')}>Төлөвлөлт</button>
           <button className={page === 'rules' ? 'current' : ''} aria-current={page === 'rules' ? 'page' : undefined}
             onClick={() => setPage('rules')}>Норм дүрэм</button>
+          {health?.labeling && <button className={page === 'rating' ? 'current' : ''} aria-current={page === 'rating' ? 'page' : undefined}
+            onClick={() => setPage('rating')}>Үнэлгээ</button>}
         </nav>
         <span className={healthError ? 'connection offline' : 'connection'}>
           <i aria-hidden="true" />{healthError ? 'Холболт тасарсан' : health ? 'Холбогдсон' : 'Холбож байна'}
@@ -311,9 +343,9 @@ export default function App() {
           <aside className="panel controls-panel">
             <section className="control-section">
               <h2>Газрын хил</h2>
-              <LandInput onPlot={choosePlot} plot={plot} />
+              <LandInput onPlot={choosePlot} plot={plot} onOpenMap={() => setView('map')} />
               {plot && <p className="plot-selected"><strong>{plot.name}</strong>{area !== undefined && <> · {fmt.format(area)} м²</>}</p>}
-              {realPlot && <SiteSummary site={site} onUseAccess={useAccess} adopted={adopted} />}
+              {realPlot && <SiteSummary site={site} onUseAccess={adoptAccess} adopted={adopted} />}
               {plot && <details className="advanced-rules">
                 <summary>Хэмжсэн налуу оруулах</summary>
                 <div className="row">
@@ -333,7 +365,7 @@ export default function App() {
               <ObjectSelector objects={objects} setObjects={(value) => { clearResult(); setObjects(value) }}
                 rules={rules} setRules={changeRules}
                 realPlot={realPlot} streetChosen={streetChosen}
-                onStreetChosen={() => setStreetChosen(true)} />
+                onStreetChosen={() => { streetTouched.current = true; setStreetChosen(true) }} />
               <InfrastructureInputs settingsRef={waterSettings} value={infrastructure} onChange={(value) => { clearResult(); setInfrastructure(value) }}
                 irrigated={objects.some(({ enabled, type }) => enabled && ['garden', 'greenhouse'].includes(type))} />
               {invalidWater && <p className="error">Усалгааны орц 0–40 л/м²/өдөр, нөөц 1–30 бүтэн өдөр байна.</p>}
@@ -365,10 +397,11 @@ export default function App() {
             <div className="viewer panel">
               <div className="viewer-header">
                 <div>
-                  <h2>{selected ? `Хувилбар ${selected.id}` : plot ? 'Газрын зураг' : 'Жишээ төлөвлөлт'}</h2>
-                  <p>{selected?.strategy_label || (plot ? plot.name : 'Гэр, байшинтай модон хашаа')}</p>
+                  <h2>{selected ? `Хувилбар ${selected.id}` : plot ? 'Газрын зураг' : view === 'map' ? 'Хашаагаа олж зурна уу' : 'Жишээ төлөвлөлт'}</h2>
+                  <p>{selected?.strategy_label || (plot ? plot.name : view === 'map' ? 'Хиймэл дагуулын зураг' : 'Гэр, байшинтай модон хашаа')}</p>
                 </div>
                 <div className="view-switch" aria-label="Дүрслэлийн хэлбэр">
+                  <button className={view === 'map' ? 'active' : ''} disabled={!!redDraft} onClick={() => setView('map')}>Газрын зураг</button>
                   <button className={view === '3d' ? 'active' : ''} disabled={!!redDraft} onClick={() => setView('3d')}>3D</button>
                   <button className={view === '2d' ? 'active' : ''} onClick={() => setView('2d')}>Дээрээс</button>
                 </div>
@@ -382,7 +415,12 @@ export default function App() {
                 {redDraft.length ? 'Шугамын төгсгөлийг зурагт дарна уу.' : 'Батлагдсан зурагт байгаа улаан шугамын эхлэлийг дарна уу.'}
                 <button type="button" onClick={() => setRedDraft(null)}>Болих</button>
               </div>}
-              {view === '3d' ? (
+              {view === 'map' ? (
+                <Suspense fallback={<div className="scene-loading">Газрын зураг ачаалж байна…</div>}>
+                  <MapDraw plot={plot} objects={selected?.objects ?? NO_OBJECTS} gates={plot ? gates : NO_GATES}
+                    neighbors={neighbors} onPlot={choosePlot} />
+                </Suspense>
+              ) : view === '3d' ? (
                 <Suspense fallback={<div className="scene-loading">Зураг ачаалж байна…</div>}>
                   <PlotScene boundary={sceneBoundary} objects={sceneObjects} streetSide={streetSide}
                     gate={gate} gates={gates} showStreet={!realPlot} terrain={visibleTerrain} redLine={visibleRedLine} />
@@ -391,19 +429,19 @@ export default function App() {
                 <div className="top-view">
                   <LayoutView boundary={sceneBoundary} objects={sceneObjects} streetSide={streetSide}
                     gate={gate} gates={gates} showStreet={!realPlot} showEdges terrain={visibleTerrain} redLine={visibleRedLine}
-                    draftPoint={redDraft?.[0]} onPick={redDraft && drawRedLine}
+                    neighbors={neighbors} draftPoint={redDraft?.[0]} onPick={redDraft && drawRedLine}
                     image={onImage ? plot?.image : null} height="100%" />
                 </div>
               )}
               <div className="viewer-footer">
                 <div className="scene-legend">
-                  {sceneObjects.filter((object) => object.placed).map((object, i) => (
+                  {(view === 'map' && !plot ? NO_OBJECTS : sceneObjects).filter((object) => object.placed).map((object, i) => (
                     <span key={`${object.type}-${i}`} title={object.suggested ? 'Сул зайд санал болгосон' : undefined}>
                       {view === '2d' && <b>{i + 1}</b>}<i style={{ background: TYPE_INFO[object.type].color }} />
                       {TYPE_INFO[object.type].label}{object.vehicles ? ` · ${object.vehicles}` : ''}
                     </span>
                   ))}
-                  {gates.map(({ kind, width_m }) => <span key={kind}>
+                  {(view === 'map' && !plot ? NO_GATES : gates).map(({ kind, width_m }) => <span key={kind}>
                     <i style={{ background: GATE_INFO[kind].color }} />{GATE_INFO[kind].label} · {fmt.format(width_m)} м
                   </span>)}
                   {gate && <span><i className="gate-swatch" />Боломжит орц</span>}
@@ -417,6 +455,12 @@ export default function App() {
                   onChange={(event) => setShowSlope(event.target.checked)} />Налуу</label>}
                 {redLine && <label className="check"><input type="checkbox" checked={showRedLine}
                   onChange={(event) => setShowRedLine(event.target.checked)} />Улаан шугам</label>}
+                {site?.neighbors?.length > 0 && <label className="check"><input type="checkbox" checked={useNeighbors}
+                  onChange={(event) => { clearResult(); setUseNeighbors(event.target.checked) }} />
+                  Хөршийн {site.neighbors.length} барилгыг тооцох (R11)</label>}
+                {health?.labeling && plot.drawn && <button type="button" onClick={addTrainingPlot}
+                  disabled={!!trainingNote}>Сургалтын хашаанд нэмэх</button>}
+                {trainingNote && <span role="status">{trainingNote}</span>}
                 {!redDraft && <button type="button" onClick={() => { setView('2d'); setRedDraft([]) }}>
                   {redLine ? 'Улаан шугам засах' : '+ Улаан шугам тэмдэглэх'}
                 </button>}
@@ -430,11 +474,14 @@ export default function App() {
                   <button key={layout.id} className={layout.id === selected.id ? 'selected' : ''}
                     aria-pressed={layout.id === selected.id} onClick={() => setSelectedId(layout.id)}>
                     <strong>Хувилбар {layout.id}</strong>
+                    <span>{layout.ml_score != null ? `ML оноо ${fmt.format(layout.ml_score)} / 5` : `Дүрмийн оноо ${fmt.format(layout.rule_score)} / 100`}</span>
                     <span>{fmt.format(layout.metrics.green_area)} м² ногоон талбай</span>
                   </button>
                 ))}
               </div>
               <div className="result-detail panel">
+                <p className="hint">{result.ranking_note} {fmt.format(result.optimization.generations)} үеийн турш{' '}
+                  {fmt.format(result.optimization.evaluated)} хувилбар үүсгэж, хатуу дүрэм зөрчсөн {fmt.format(result.optimization.rejected)}-г хассан.</p>
                 <dl className="metrics">
                   <div><dt>Барилга</dt><dd>{fmt.format(selected.metrics.building_area)} м²</dd></div>
                   <div><dt>Зүлэг</dt><dd>{fmt.format(selected.metrics.green_area)} м²</dd></div>
@@ -462,7 +509,10 @@ export default function App() {
             </div>}
           </section>
         </main>
-      </> : <main className="reference-page">
+      </> : page === 'rating' ? <main className="reference-page">
+        <div className="page-heading"><h1>Хувилбар үнэлэх</h1><p>Таны 1–5 оноогоор ML загвар сурна.</p></div>
+        <section className="panel"><Suspense fallback={<p>Ачаалж байна…</p>}><RatingPage /></Suspense></section>
+      </main> : <main className="reference-page">
         <div className="page-heading"><h1>Норм дүрэм</h1><p>Төлөвлөлтийн эх сурвалж, заалтуудыг хайх.</p></div>
         <section className="panel"><RulesAsk /></section>
       </main>}

@@ -45,7 +45,7 @@ function SwingArcs({ gate, font, color }) {
 
 export default function LayoutView({
   boundary, objects = [], streetSide = 'top', image = null, showEdges = false,
-  showStreet = true, gate = null, gates = [], height = 320, terrain, redLine, draftPoint, onPick,
+  showStreet = true, gate = null, gates = [], height = 320, terrain, redLine, draftPoint, onPick, neighbors = [],
 }) {
   const svgRef = useRef(null)
   const [keyboardPoint, setKeyboardPoint] = useState(null)
@@ -124,6 +124,11 @@ export default function LayoutView({
         transform={vertical ? `rotate(-90 ${sx} ${sy})` : undefined}>
         Гудамж
       </text></>}
+
+      {neighbors.map((points, index) => <polygon key={index} points={toPoints(points)} fill="#b9bab4" fillOpacity={.6}
+        stroke="#85877f" strokeWidth={size / 420} strokeDasharray={`${font * .2} ${font * .12}`}>
+        <title>Хөршийн барилга (OpenStreetMap)</title>
+      </polygon>)}
 
       {/* land plot */}
       <polygon points={toPoints(boundary)} fill={steep ? '#eddcc4' : '#e9eedc'} fillOpacity={image ? 0.26 : 1}

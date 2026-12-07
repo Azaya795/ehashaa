@@ -4,8 +4,8 @@ import { api } from '../api'
 import BoundaryEditor from './BoundaryEditor'
 import CoordinateEditor from './CoordinateEditor'
 
-export default function LandInput({ onPlot, plot }) {
-  const [tab, setTab] = useState(plot?.request ? 'coordinates' : 'sample')
+export default function LandInput({ onPlot, plot, onOpenMap }) {
+  const [tab, setTab] = useState(plot?.request && !plot.drawn ? 'coordinates' : plot && !plot.drawn ? 'sample' : 'map')
   const [samples, setSamples] = useState([])
   const [width, setWidth] = useState(20)
   const [length, setLength] = useState(30)
@@ -34,10 +34,16 @@ export default function LandInput({ onPlot, plot }) {
   return (
     <div>
       <div className="tabs">
+        <button className={tab === 'map' ? 'active' : ''} onClick={() => { setTab('map'); onOpenMap() }}>Газрын зураг</button>
         <button className={tab === 'coordinates' ? 'active' : ''} onClick={() => setTab('coordinates')}>Кадастр</button>
         <button className={tab === 'sample' ? 'active' : ''} onClick={() => setTab('sample')}>Жишээ газар</button>
         <button className={tab === 'dims' ? 'active' : ''} onClick={() => setTab('dims')}>Хэмжээс</button>
       </div>
+
+      {tab === 'map' && <p className="hint">
+        Хиймэл дагуулын зургаас хашаагаа олж, <strong>Хашаагаа зурах</strong> товчийг дараад булан бүрийг нь тойруулан товшино.
+        Эхний буланг дахин дарахад хил хаагдаж, орц болон хөршийн барилгыг автоматаар хайна.
+      </p>}
 
       {tab === 'sample' && (
         <select aria-label="Жишээ газар" value={plot?.source === 'sample' ? plot.id : ''} onChange={(e) => chooseSample(e.target.value)}>

@@ -7,7 +7,7 @@ Compliance with Mongolian norms is checked in app/compliance.py.
 """
 from itertools import combinations
 
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from .plot_utils import street_and_side_lines, to_polygon
@@ -28,6 +28,16 @@ def _south_open(house, plot, others):
     obstructions = [ray.intersection(geom) for geom in others]
     end = min([fence.bounds[1], *(hit.bounds[1] for hit in obstructions if not hit.is_empty)])
     return max(0.0, end - south_wall)
+
+
+def _south_facade(house):
+    """How far the main facade turns away from due south, and how much of the long side it uses."""
+    if house is None:
+        return {"house_south_deviation_deg": None, "house_south_facade_ratio": None}
+    angle = house.get("rotation_deg", 0.0)
+    facade, depth = (house["length"], house["width"]) if house.get("rotated") else (house["width"], house["length"])
+    return {"house_south_deviation_deg": round(abs((angle + 45) % 90 - 45), 1),
+            "house_south_facade_ratio": round(facade / max(facade, depth), 2)}
 
 
 def compute_metrics(boundary, objects, cons: Constraints):
@@ -65,7 +75,10 @@ def compute_metrics(boundary, objects, cons: Constraints):
         return round(g.distance(lines), 2) if g is not None and not lines.is_empty else None
 
     house, garage, parking = first("house"), first("garage"), first("parking")
-    toilet = first("toilet")
+    toilet, well = first("toilet"), first("well")
+    house_obj = next((o for o in placed if o["type"] == "house"), None)
+    neighbors = unary_union([Polygon(p) for p in cons.neighbors]) if cons.neighbors else None
+    gate = Point(cons.vehicle_gate) if cons.vehicle_gate else None
     dwellings = [g for t, g in geoms if t in ("house", "ger")]
     requested = sum(not obj.get("suggested") for obj in objects)
     placed_requested = sum(not obj.get("suggested") for obj in placed)
@@ -97,6 +110,11 @@ def compute_metrics(boundary, objects, cons: Constraints):
         "garage_to_house_m": round(garage.distance(house), 2) if garage is not None and house is not None else None,
         "parking_to_street_m": dist(parking, street_lines),
         "toilet_to_dwelling_m": round(min(toilet.distance(g) for g in dwellings), 2) if toilet is not None and dwellings else None,
+        "toilet_to_well_m": round(toilet.distance(well), 2) if toilet is not None and well is not None else None,
+        "house_to_neighbor_building_m": round(house.distance(neighbors), 2)
+        if house is not None and neighbors is not None else None,
+        "parking_to_gate_m": round(parking.distance(gate), 2) if parking is not None and gate is not None else None,
+        **_south_facade(house_obj),
         "house_south_open_m": round(_south_open(house, plot, sun_blockers), 2) if house is not None else None,
     }
     m["is_valid"] = overlap_count == 0 and boundary_violations == 0 and spacing_violations == 0

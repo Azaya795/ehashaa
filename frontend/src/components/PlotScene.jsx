@@ -340,6 +340,11 @@ function drawObject(scene, object) {
     const radius = Math.max(.18, (Math.min(w, d) - .7) / 2)
     mesh(scene, new THREE.CylinderGeometry(radius, radius, 1.2, 24), solid(0x4a8c86), x, .64, z)
     mesh(scene, new THREE.CylinderGeometry(radius * .35, radius * .35, .085, 16), solid(0x33463f), x, 1.29, z)
+  } else if (object.type === 'well') {
+    ground(scene, object.polygon, COLORS.paving, .03)
+    const radius = Math.min(w, d) * .36
+    mesh(scene, new THREE.CylinderGeometry(radius, radius, .7, 20), solid(0x9a9a92), x, .38, z)
+    mesh(scene, new THREE.CylinderGeometry(radius * .8, radius * .8, .03, 20), solid(0x3f7fb0), x, .745, z)
   } else if (object.type === 'parking') {
     ground(scene, object.polygon, COLORS.paving, 0.025)
     const count = object.vehicles ?? 1

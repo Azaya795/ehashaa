@@ -12,6 +12,7 @@ export const TYPE_INFO = {
   playground: { label: 'Тоглоомын талбай', color: '#e1ae7c' },
   basketball: { label: 'Сагсны талбай', color: '#648caa' },
   tank: { label: 'Усны нөөц сав', color: '#4a9c9a' },
+  well: { label: 'Худаг', color: '#3f7fb0' },
 }
 
 export const GATE_INFO = {
@@ -29,6 +30,7 @@ export const DEFAULT_OBJECTS = [
   { type: 'ger', enabled: false, width: 5, length: 5 },
   { type: 'greenhouse', enabled: false, width: 3, length: 6 },
   { type: 'toilet', enabled: false, width: 1.2, length: 1.5 },
+  { type: 'well', enabled: false, width: 1.5, length: 1.5 },
   { type: 'waste', enabled: false, width: 1.5, length: 1.5 },
   { type: 'playground', enabled: false, width: 4, length: 5 },
   { type: 'basketball', enabled: false, width: 7, length: 9 },

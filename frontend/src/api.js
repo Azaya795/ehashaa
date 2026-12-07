@@ -38,6 +38,11 @@ export const api = {
   fit: (body, signal) => request('/api/layouts/fit', { ...json(body), signal }),
   generate: (body, useAI) => request(`/api/layouts/generate?use_ai=${useAI}`, json(body)),
   explain: (result) => request('/api/layouts/explain', json(result)),
+  saveTrainingPlot: (body) => request('/api/labeling/plots', json(body)),
+  raters: () => request('/api/labeling/raters'),
+  ratings: (rater) => request(`/api/labeling/ratings/${rater}`),
+  rate: (body) => request('/api/labeling/ratings', json(body)),
+  ratingImage: (layoutId) => `${BASE}/api/labeling/images/${layoutId}`,
   rules: () => request('/api/rules'),
   askRules: (question) => request('/api/rules/ask', json({ question })),
 }

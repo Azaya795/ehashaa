@@ -19,8 +19,10 @@ const ROWS = [
   ['Байшин ↔ гудамж (м)', (l) => l.metrics.house_to_street_m ?? '—'],
   ['Байшин ↔ хөршийн хил (м)', (l) => l.metrics.house_to_neighbor_m ?? '—'],
   ['Байшингийн өмнө тал чөлөөтэй (м)', (l) => l.metrics.house_south_open_m ?? '—'],
+  ['Байшин ↔ хөршийн барилга (м)', (l) => l.metrics.house_to_neighbor_building_m ?? '—'],
+  ['Жорлон ↔ сууц (м)', (l) => l.metrics.toilet_to_dwelling_m ?? '—'],
   ['Гараж ↔ байшин (м)', (l) => l.metrics.garage_to_house_m ?? '—'],
-  ['Зогсоол ↔ гудамж (м)', (l) => l.metrics.parking_to_street_m ?? '—'],
+  ['Хаалга ↔ зогсоол (м)', (l) => l.metrics.parking_to_gate_m ?? '—'],
   ['Хилийн болон зайн шалгалт', (l) => (l.metrics.is_valid ? 'Хангасан' : 'Зөрчилтэй')],
 ]
 

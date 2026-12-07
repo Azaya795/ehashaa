@@ -20,6 +20,11 @@ FEATURE_NAMES = [
     "garage_to_house_m",
     "parking_to_street_m",
     "house_south_open_m",
+    "house_south_deviation_deg",  # 0 = the main facade looks exactly south
+    "house_south_facade_ratio",   # 1 = the long side of the house looks south
+    "toilet_to_dwelling_m",
+    "toilet_to_well_m",
+    "parking_to_gate_m",
     "norm_fail_count",   # how many Mongolian-norm rules FAIL (app/compliance.py)
 ]
 

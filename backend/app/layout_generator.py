@@ -23,10 +23,10 @@ from shapely.ops import split, unary_union
 
 from .infrastructure import with_water_storage
 from .plot_utils import SIDE_VECTORS, street_and_side_lines, to_polygon
-from .regulations import BUILDINGS, PLAY_USES, TOILET_APRON_M, Constraints
+from .regulations import BUILDINGS, NEIGHBOR_WINDOW_DISTANCE, PLAY_USES, TOILET_APRON_M, Constraints
 
 PLACE_ORDER = {kind: i for i, kind in enumerate(("house", "ger", "toilet", "garage", "greenhouse", "parking",
-                                                  "green", "garden", "tank", "waste", "playground", "basketball"))}
+                                                  "green", "garden", "tank", "waste", "playground", "basketball", "well"))}
 
 SIZE_CATALOG = {
     "house": ((8, 6.3), (8, 7.5), (10, 8), (10, 10), (13, 10)),
@@ -40,6 +40,7 @@ SIZE_CATALOG = {
     "waste": ((1.5, 1.5), (2, 2)),
     "playground": ((4, 5), (5, 6)),
     "basketball": ((7, 9), (9, 12)),
+    "well": ((1.5, 1.5), (2, 2)),
 }
 
 STRATEGIES = [
@@ -134,6 +135,8 @@ def _costs(strategy, kind, boxes, cx, cy, frame, placed, align):
         south = cx * frame.sin + cy * frame.cos
         southness = (south - frame.north_y) / frame.height
         return southness + 0.03 * abs(nx - 0.5)
+    if kind == "well":  # the opposite end from the toilet, which prefers the back
+        return ny + 0.12 * np.minimum(nx, 1 - nx)
     if kind == "toilet":
         return -ny + 0.12 * np.minimum(nx, 1 - nx)
     diag = math.hypot(W, H)
@@ -175,6 +178,24 @@ def _costs(strategy, kind, boxes, cx, cy, frame, placed, align):
     return cost
 
 
+def _drives(frame, cx, cy, w, l, vehicles, placed=()):
+    """Driveway from the gate to each candidate parking bay, and whether it is usable (vectorized)."""
+    entrance_x, entrance_y = frame.gate_x, frame.gate_y
+    front = cy - l / 2
+    # Keep a straight entrance and a shared manoeuvring aisle for side-by-side bays.
+    depth = 5.5 if vehicles > 1 else 0
+    drive_left, drive_right = entrance_x - 1.25, entrance_x + 1.25
+    ok = (front > entrance_y + depth + .15) & (cx - w / 2 <= drive_left + .015) & (cx + w / 2 >= drive_right - .015)
+    drives = shapely.box(drive_left, entrance_y + .03, drive_right, front)
+    if depth:
+        drives = shapely.union(drives, shapely.box(cx - w / 2, front - depth, cx + w / 2, front))
+    ok &= shapely.covers(frame.tolerant_plot, drives)
+    for item in placed:
+        occupied = item["geom"].buffer(TOILET_APRON_M, join_style="mitre") if item["type"] == "toilet" else item["geom"]
+        ok &= ~shapely.intersects(drives, occupied) | shapely.touches(drives, occupied)
+    return ok, drives
+
+
 def _best_position(kind, w, l, zone, placed, frame, strategy, align, vehicles=None):
     best = None
     placed = [p for p in placed if p["geom"] is not None]
@@ -185,20 +206,8 @@ def _best_position(kind, w, l, zone, placed, frame, strategy, align, vehicles=No
         ok = _fit_mask(boxes, zone, placed, kind, frame.cons)
         drives = None
         if vehicles:
-            entrance_x, entrance_y = frame.gate_x, frame.gate_y
-            front = cy - l / 2
-            # Keep a straight entrance and a shared manoeuvring aisle for side-by-side bays.
-            depth = 5.5 if vehicles > 1 else 0
-            apron = shapely.box(cx - w / 2, front - depth, cx + w / 2, front) if depth else None
-            drive_left, drive_right = entrance_x - 1.25, entrance_x + 1.25
-            ok &= (front > entrance_y + depth + .15) & (cx - w / 2 <= drive_left + .015) & (cx + w / 2 >= drive_right - .015)
-            drives = shapely.box(drive_left, entrance_y + .03, drive_right, front)
-            if apron is not None:
-                drives = shapely.union(drives, apron)
-            ok &= shapely.covers(frame.tolerant_plot, drives)
-            for item in placed:
-                occupied = item["geom"].buffer(TOILET_APRON_M, join_style="mitre") if item["type"] == "toilet" else item["geom"]
-                ok &= ~shapely.intersects(drives, occupied) | shapely.touches(drives, occupied)
+            reachable, drives = _drives(frame, cx, cy, w, l, vehicles, placed)
+            ok &= reachable
         if not ok.any():
             continue
         cost = np.where(ok, _costs(strategy, kind, boxes, cx, cy, frame, placed, align), np.inf)
@@ -233,6 +242,10 @@ class _Frame:
                 for points in cons.entrance_clearances
             ])
         red_line = affine_transform(LineString(cons.red_line), to_frame) if cons.red_line else None
+        neighbors = None
+        if cons.neighbors and cons.mode == "standard":
+            neighbors = unary_union([affine_transform(Polygon(points), to_frame) for points in cons.neighbors])
+            neighbors = neighbors.buffer(NEIGHBOR_WINDOW_DISTANCE)
         inland = self.poly
         if red_line is not None:
             pieces = list(split(self.poly, red_line).geoms)
@@ -241,9 +254,11 @@ class _Frame:
                 inland = unary_union([piece for piece in pieces if
                     (b[0] - a[0]) * (piece.representative_point().y - a[1])
                     > (b[1] - a[1]) * (piece.representative_point().x - a[0])])
+        blocked = {"house": clearances if neighbors is None else
+                   neighbors if clearances is None else clearances.union(neighbors)}  # R11
         self.zones = {kind: _zone(inland,
                                  red_line if red_line is not None and kind in BUILDINGS else street,
-                                 side, *cons.edge[kind], clearances=clearances) for kind in PLACE_ORDER}
+                                 side, *cons.edge[kind], clearances=blocked.get(kind, clearances)) for kind in PLACE_ORDER}
         b = self.poly.bounds
         self.step = max(0.5, max(b[2] - b[0], b[3] - b[1]) / 50)
 
@@ -353,8 +368,9 @@ def _suggest_open_space(frame, placed, strategy, align, excluded):
                        "obj": {"type": kind, "width": width, "length": length, "suggested": True}})
 
 
-def generate_one(boundary, objects, strategy, cons: Constraints, fill_open_space=False, exclude_suggestions=()):
-    frame = _Frame(boundary, cons)
+def plan_strategy(frame, objects, strategy, fill_open_space=False, exclude_suggestions=()):
+    """Place everything with one hand-written strategy. Returns items in the frame's coordinates."""
+    cons = frame.cons
     best = None
     for align, green_early in VARIANTS:
         placed = _place_all(frame, objects, strategy, align, green_early)
@@ -370,7 +386,11 @@ def generate_one(boundary, objects, strategy, cons: Constraints, fill_open_space
     # Use leftover space only after accommodating the requested uses and growing the lawn.
     if fill_open_space:
         _suggest_open_space(frame, placed, strategy, align, exclude_suggestions)
+    return placed
 
+
+def to_output(frame, placed):
+    """Frame items -> API objects in the original plot coordinates."""
     result = []
     for p in sorted(placed, key=lambda p: PLACE_ORDER[p["type"]]):
         if p["geom"] is None:
@@ -386,8 +406,13 @@ def generate_one(boundary, objects, strategy, cons: Constraints, fill_open_space
     return result
 
 
+def generate_one(boundary, objects, strategy, cons: Constraints, fill_open_space=False, exclude_suggestions=()):
+    frame = _Frame(boundary, cons)
+    return to_output(frame, plan_strategy(frame, objects, strategy, fill_open_space, exclude_suggestions))
+
+
 def generate_layouts(boundary, objects, cons: Constraints, fill_open_space=False, exclude_suggestions=()):
-    """Generate the 3 strategy alternatives A, B, C."""
+    """The 3 hand-written strategies. app/optimizer.py uses them as seeds for the genetic algorithm."""
     return [
         {"id": lid, "strategy": strategy, "strategy_label": label,
          "objects": generate_one(boundary, objects, strategy, cons, fill_open_space, exclude_suggestions)}
