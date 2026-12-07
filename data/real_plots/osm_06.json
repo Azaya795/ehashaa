@@ -1,0 +1,48 @@
+{
+ "id": "osm_06",
+ "source": "© OpenStreetMap contributors (ODbL), https://www.openstreetmap.org/way/245754448",
+ "area": 594.81,
+ "boundary": [
+  [
+   34.853,
+   1.814
+  ],
+  [
+   1.185,
+   0.0
+  ],
+  [
+   0.0,
+   18.624
+  ],
+  [
+   30.474,
+   20.006
+  ]
+ ],
+ "lonlat": [
+  [
+   106.9343147,
+   47.9339937
+  ],
+  [
+   106.9338648,
+   47.9340176
+  ],
+  [
+   106.9338427,
+   47.9338504
+  ],
+  [
+   106.93425,
+   47.9338311
+  ]
+ ],
+ "metric_epsg": 32648,
+ "street_side": "bottom",
+ "gate_hint": [
+  6.7,
+  18.93
+ ],
+ "street_from_osm": true
+}

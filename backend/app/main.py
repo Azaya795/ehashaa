@@ -8,18 +8,18 @@ Then open http://localhost:8000/docs to try every endpoint in the browser.
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-from . import ai_client, cadastral, database, explainer, image_utils, rag
-from .compliance import check_compliance
-from .entrances import plan_entrances
+from . import ai_client, cadastral, database, explainer, image_utils, labeling, rag
+from .entrances import frontage_constraints
 from .infrastructure import assess_infrastructure, with_water_storage
-from .layout_generator import available_sizes, buildable_zones, generate_layouts
-from .metrics import compute_metrics, rule_score
+from .layout_generator import available_sizes, buildable_zones
 from .ml import predictor
+from .optimizer import optimize_layouts
 from .plot_utils import PlotError, load_samples, normalize, plot_info, rectangle, to_polygon
-from .regulations import DOCS, RULES, TOILET_SOURCE_URL, TYPICAL_HOUSES_M2, Constraints
+from .regulations import DOCS, RULES, TOILET_SOURCE_URL, TYPICAL_HOUSES_M2
 from .schemas import AskRequest, CadastralRequest, FitRequest, GenerateRequest, GenerateResponse, PixelBoundaryRequest, RectangleRequest
 
-app = FastAPI(title="SmartPlot AI API", version="1.1")
+app = FastAPI(title="SmartPlot AI API", version="1.2")
+app.include_router(labeling.router)
 
 
 # Allow local and deployed frontend to access the API.
@@ -44,6 +44,8 @@ def health():
         "ml_model": predictor.model_info(),
         "ai_provider": ai_client.provider(),
         "regulations_index": rag.status(),
+        "database": database.backend(),
+        "labeling": labeling.enabled(),
     }
 
 
@@ -117,16 +119,9 @@ async def boundary_detect(file: UploadFile = File(...)):
 
 
 def _frontage(req):
-    entrances = plan_entrances(req.boundary, req.street_side, req.gate_hint, req.vehicle_count)
-    vehicle = next((gate for gate in entrances["gates"] if gate["kind"] == "vehicle"), None)
-    gate = vehicle or next(iter(entrances["gates"]), None)
-    frontage = tuple(req.boundary[index - 1] for index in gate["edge"]) if gate else ()
-    cons = Constraints(mode=req.rules_mode, street_side=req.street_side, street_kind=req.street_kind,
-                       min_spacing=req.min_spacing, setback=req.setback,
-                       entrance_clearances=tuple(gate["clearance"] for gate in entrances["gates"]),
-                       frontage=frontage, vehicle_gate=tuple(vehicle["point"]) if vehicle else (),
-                       red_line=req.red_line or ())
-    return entrances, cons
+    return frontage_constraints(req.boundary, req.street_side, req.gate_hint, req.vehicle_count,
+                                mode=req.rules_mode, street_kind=req.street_kind, min_spacing=req.min_spacing,
+                                setback=req.setback, red_line=req.red_line or (), neighbors=tuple(req.neighbors))
 
 
 def _requested_objects(req):
@@ -159,37 +154,28 @@ def generate(req: GenerateRequest, use_ai: bool = False):
     if not objects and not req.fill_open_space:
         raise HTTPException(status_code=422, detail="Байрлуулах зүйл сонгоно уу.")
 
-    # 1) GEOMETRY: generate alternatives (rule-based search, not ML)
-    layouts = generate_layouts(req.boundary, objects, cons, req.fill_open_space, req.exclude_suggestions)
-
-    # 2) MEASURE + check Mongolian norms + transparent rule score
+    # 1) SEARCH: genetic algorithm. Hard constraints first, then the ML (or rule) score decides.
+    layouts, optimization = optimize_layouts(req.boundary, objects, cons, req.fill_open_space, req.exclude_suggestions)
     for layout in layouts:
-        m = compute_metrics(req.boundary, layout["objects"], cons)
-        items, summary = check_compliance(m, layout["objects"], req.street_kind, entered_red_line=bool(req.red_line))
-        parking = next((obj for obj in layout["objects"] if obj["type"] == "parking" and obj["placed"]), None)
-        m["parking_spaces"] = parking.get("vehicles") if parking else 0
-        m["norm_fail_count"] = summary["failed"]
-        layout.update(metrics=m, compliance=items, compliance_summary=summary,
-                      rule_score=rule_score(m, summary), infrastructure=assess_infrastructure(layout["objects"], req.infrastructure))
+        layout["infrastructure"] = assess_infrastructure(layout["objects"], req.infrastructure)
 
-    # 3) ML: trained model scores each layout (if a model has been trained)
-    ml_scores = predictor.predict([l["metrics"] for l in layouts])
-    if ml_scores is not None:
-        for layout, s in zip(layouts, ml_scores):
-            layout["ml_score"] = s
-        key, method = (lambda l: (l["ml_score"], l["rule_score"])), "ml_model"
-        note = "Эрэмбийг багийн үнэлгээн дээр сургасан RandomForest model тогтоосон."
+    # 2) Say honestly which score ranked them
+    if all(layout["ml_score"] is not None for layout in layouts):
+        method = "ml_model"
+        name = predictor.model_info().get("model_type", "ML")
+        note = f"Генетик алгоритм багийн үнэлгээн дээр сургасан {name} загварын оноогоор сайжруулж, эрэмбэлэв."
     else:
-        key, method = (lambda l: l["rule_score"]), "rule_based"
-        note = "ML model хараахан сургагдаагүй тул эрэмбийг дүрэмд суурилсан оноогоор (rule_score) тогтоов."
-    for rank, layout in enumerate(sorted(layouts, key=key, reverse=True), start=1):
-        layout["rank"] = rank
+        method = "rule_based"
+        reason = "энэ компьютер дээр ачаалагдсангүй" if predictor.model_info().get("error") else "хараахан сургагдаагүй"
+        note = f"ML загвар {reason} тул генетик алгоритм дүрэмд суурилсан оноогоор (rule_score) ажиллав."
 
     assumptions = [
         "Барилгын зайг оруулсан улаан шугамаас тооцов. Шугамын мэдээллийг батлагдсан зурагтай тулгана."
         if req.red_line else f"Газрын {SIDE_MN[req.street_side]} талын хилээс төлөвлөлтийн нөөц зай тооцов. Албан улаан шугамыг нягтална.",
         "Зургийн дээд тал хойд зүг гэж үзэв (нарны тал = доод тал).",
-        "Хөршийн барилга, мод, барилгын өндрийн мэдээлэл байхгүй тул R10–R12-ыг шалгаагүй.",
+        "Хөршийн барилгыг OpenStreetMap-аас авсан. Зурагт ороогүй барилга байж болох тул газар дээр нягтална (R11)."
+        if req.neighbors else "Хөршийн барилгын мэдээлэл байхгүй тул R11-ийг шалгаагүй.",
+        "Мод, барилгын өндрийн мэдээлэл байхгүй тул R10, R12-ыг шалгаагүй.",
         "R5 (6 м) нь байшингийн гараж руу харсан хананд цонх байна гэж үзсэн.",
     ]
     if req.rules_mode == "custom":
@@ -202,7 +188,7 @@ def generate(req: GenerateRequest, use_ai: bool = False):
         assumptions.append("Хаалгыг дотогш нээгдэхээр төлөвлөж, дотор нь зай үлдээсэн (UCS 1105B:2023, 18.7). "
                            "Гудамжны өргөн, үзэгдэх орчин, гадаах замтай холбогдох боломжийг газар дээр нягтална.")
 
-    # 4) EXPLANATION: Claude/Gemini (grounded in the norms) if asked, otherwise template
+    # 3) EXPLANATION: Claude/Gemini (grounded in the norms) if asked, otherwise template
     context = {"street_side": req.street_side, "street_kind": req.street_kind, "rules_mode": req.rules_mode,
                "assumptions": assumptions}
     overall = explainer.explain_all(layouts, use_ai, context)
@@ -216,6 +202,8 @@ def generate(req: GenerateRequest, use_ai: bool = False):
         "entrances": entrances,
         "red_line": req.red_line,
         "vehicle_count": req.vehicle_count,
+        "neighbors": req.neighbors,
+        "optimization": optimization,
         "assumptions": assumptions,
         "layouts": sorted(layouts, key=lambda l: l["rank"]),
         "overall": overall,

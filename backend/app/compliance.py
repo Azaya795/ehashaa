@@ -8,7 +8,7 @@ actually has, and one of four statuses:
   info         - measured and shown, but the norm gives no exact number
   not_checked  - we do not have the data (e.g. neighbour buildings, trees)
 """
-from .regulations import RULES, TOILET_DWELLING_DISTANCE, Constraints
+from .regulations import NEIGHBOR_WINDOW_DISTANCE, RULES, TOILET_DWELLING_DISTANCE, TOILET_WELL_DISTANCE, Constraints
 
 
 def _item(rule_id, status, requirement, actual):
@@ -67,7 +67,11 @@ def check_compliance(m, objects, street_kind="street", *, entered_red_line=True)
     items.append(_item("R9", "info", "Өмнө тал нээлттэй (тоон норм байхгүй)",
                        f"Өмнө талд {sun:g} м чөлөөтэй" if sun is not None else "Байшин байхгүй"))
     items.append(_item("R10", "not_checked", "≥3 мод, хананаас 5 м", "Мод төлөвлөөгүй"))
-    items.append(_item("R11", "not_checked", "≥ 6 м", "Хөршийн барилгын мэдээлэл байхгүй"))
+    if m.get("house_to_neighbor_building_m") is not None:
+        items.append(_min_check("R11", m["house_to_neighbor_building_m"], NEIGHBOR_WINDOW_DISTANCE, "Байшин", True))
+        items[-1]["actual"] += " (OpenStreetMap)"
+    else:
+        items.append(_item("R11", "not_checked", "≥ 6 м", "Хөршийн барилгын мэдээлэл байхгүй"))
     items.append(_item("R12", "not_checked", "≤ 10 м / ≤ 4.8 м", "2D загварт өндөр байхгүй"))
 
     if "toilet" in asked:
@@ -80,6 +84,9 @@ def check_compliance(m, objects, street_kind="street", *, entered_red_line=True)
             items.append(_min_check("R13", distance, TOILET_DWELLING_DISTANCE, "Жорлон", True))
         items.append(_item("R14", "not_checked", "Хөршийн барилга, усны цэг, үерийн усны урсац, ноёлох салхи, хөрс",
                            "Талбай болон хөрш газрын нөхцөлийг газар дээр нь нягтална."))
+
+    if {"toilet", "well"} <= asked:
+        items.append(_min_check("R15", m["toilet_to_well_m"], TOILET_WELL_DISTANCE, "Жорлон/худаг", True))
 
     summary = {s: sum(1 for i in items if i["status"] == s) for s in ("pass", "fail", "info", "not_checked")}
     return items, {"passed": summary["pass"], "failed": summary["fail"],

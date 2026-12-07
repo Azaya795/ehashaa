@@ -13,9 +13,13 @@ Base URL: `http://localhost:8000`. Interactive docs: `/docs`.
 | POST | `/api/boundary/from-pixels` | Pixel цэг + calibration → **метр** polygon |
 | POST | `/api/layouts/generate?use_ai=false` | Layout үүсгэх, норм шалгах, үнэлэх, (template) тайлбар |
 | POST | `/api/layouts/explain` | generate-ийн хариуг өгөхөд Claude/Gemini тайлбар `{overall, explanations: {A: ...}}` |
-| GET | `/api/rules` | R1–R12 норм дүрэм, эх сурвалж, баримт бичгүүд |
+| POST | `/api/plots/coordinates` | `{epsg: 4326, corners: [[lon, lat], ...]}` → метр polygon (UTM 48N) |
+| POST | `/api/plots/site-context` | Мөн адил → `{terrain, access, neighbors}` (налуу, орцын санал, OSM хөрш барилга) |
+| GET | `/api/labeling/raters`, `/ratings/{rater}`, `/images/{layout_id}` | Үнэлгээний хуудас (`LABELING=1` үед) |
+| POST | `/api/labeling/ratings`, `/api/labeling/plots` | Оноо, сургалтын хашаа хадгалах (`LABELING=1` үед) |
+| GET | `/api/rules` | R1–R15 норм дүрэм, эх сурвалж, баримт бичгүүд |
 | POST | `/api/rules/ask` | `{question}` → `{answer, source, sources: [{n, doc, page, excerpt}]}` (durem PDF хайлт) |
-| GET | `/api/history`, `/api/history/{id}` | SQLite түүх |
+| GET | `/api/history`, `/api/history/{id}` | Түүх (Supabase эсвэл SQLite) |
 
 ## POST /api/boundary/from-pixels
 ```json
@@ -38,7 +42,7 @@ Request:
   "setback": 1.5
 }
 ```
-`type` ∈ `house | garage | parking | green`. `rules_mode`: `standard` (Монгол норм R1–R7) эсвэл `custom` (`min_spacing`, `setback` ашиглана). `street_side` ∈ `top|bottom|left|right`, `street_kind` ∈ `street|access_road`.
+`type` ∈ `house | garage | parking | green | ger | greenhouse | toilet | garden | waste | playground | basketball | tank | well`. `neighbors` (заавал биш) = хөршийн барилгын polygon-ууд, метрээр. `rules_mode`: `standard` (Монгол норм R1–R7) эсвэл `custom` (`min_spacing`, `setback` ашиглана). `street_side` ∈ `top|bottom|left|right`, `street_kind` ∈ `street|access`.
 Response-д мөн `buildable_zones`, `assumptions`, `overall`, layout бүрт `compliance` (`rule_id, status: pass|fail|info|not_checked, requirement, actual`) ба `compliance_summary` байна.
 
 Response:
@@ -48,8 +52,9 @@ Response:
   "boundary": [[0,0],[20,0],[20,30],[0,30]],
   "ranking_method": "rule_based | ml_model",
   "ranking_note": "...",
+  "optimization": {"population": 50, "generations": 10, "evaluated": 450, "rejected": 250, "best_score_history": [4.2, "..."]},
   "layouts": [{
-    "id": "A", "strategy": "house_front", "strategy_label": "...", "rank": 1,
+    "id": "A", "strategy": "genetic", "strategy_label": "...", "rank": 1,
     "objects": [{"type": "house", "width": 10, "length": 12, "placed": true,
                  "polygon": [[x,y],[x,y],[x,y],[x,y]], "rotated": false, "note": ""}],
     "metrics": {"land_area": 600, "building_area": 144, "parking_area": 25, "green_area": 64,

@@ -1,15 +1,16 @@
 """
-Trains the layout-quality model (Member 3, Day 5).
+Trains the layout-quality model (Member 3).
 
-Input : data/ml/layouts_features.csv  +  data/ml/ratings_rater*.csv  (HUMAN ratings 1-5)
-Output: backend/models/layout_rf.joblib  and  backend/models/model_report.json
+Input : data/ml/v2/layouts_features.csv  +  data/ml/v2/ratings_rater*.csv  (HUMAN ratings 1-5)
+Output: backend/models/layout_model.joblib  and  backend/models/model_report.json
 
-We compare 3 approaches with 5-fold cross-validation (the model is always
-tested on layouts it did NOT see during training):
-  - "mean baseline"   : always predicts the average rating (the dumbest guess)
-  - "rule_score only" : a straight line fitted on our hand-written rule score
-  - "RandomForest"    : the ML model using all features
-If RandomForest is not better than the baselines, the report says so.
+We compare 4 approaches with 5-fold cross-validation. The folds are split BY PLOT, so the model is
+always tested on yards it has never seen, like a new user's yard:
+  - "mean_baseline"   : always predicts the average rating (the dumbest guess)
+  - "rule_score_only" : a straight line fitted on our hand-written rule score
+  - "random_forest"   : RandomForestRegressor using all features
+  - "xgboost"         : XGBRegressor using all features (on a Mac: brew install libomp)
+The ML model with the lower MAE is saved. If it is not better than the baselines, the report says so.
 
 Run from the backend folder:
     python -m app.ml.train_model
@@ -26,12 +27,25 @@ from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error, r2_score
-from sklearn.model_selection import KFold, cross_val_predict
+from sklearn.model_selection import GroupKFold, cross_val_predict
 
 from app.ml.features import FEATURE_NAMES
 
 ROOT = Path(__file__).resolve().parents[3]
 MIN_ROWS = 40
+
+
+def ml_models():
+    models = {"random_forest": RandomForestRegressor(n_estimators=300, max_depth=6, min_samples_leaf=3, random_state=42)}
+    try:
+        from xgboost import XGBRegressor
+        # Small trees, slow learning and subsampling: 300 rows are few, so avoid memorising them.
+        models["xgboost"] = XGBRegressor(n_estimators=250, max_depth=3, learning_rate=0.05, subsample=0.8,
+                                         colsample_bytree=0.8, min_child_weight=3, reg_lambda=2.0, random_state=42)
+    except Exception as exc:  # XGBoostError when the OpenMP library is missing
+        print(f"XGBoost is not available, training RandomForest only ({type(exc).__name__}).\n"
+              "  Mac: brew install libomp, then run this again.\n")
+    return models
 
 
 def load_dataset(data_dir):
@@ -61,7 +75,7 @@ def rater_agreement(ratings):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data-dir", default=str(ROOT / "data" / "ml"))
+    parser.add_argument("--data-dir", default=str(ROOT / "data" / "ml" / "v2"))
     parser.add_argument("--out-dir", default=str(ROOT / "backend" / "models"))
     args = parser.parse_args()
     data_dir, out_dir = Path(args.data_dir), Path(args.out_dir)
@@ -75,17 +89,20 @@ def main():
 
     X = df[FEATURE_NAMES].fillna(-1)
     y = df["mean"]
-    cv = KFold(n_splits=5, shuffle=True, random_state=42)
+    groups = df["plot_id"]
+    if groups.nunique() < 5:
+        raise SystemExit("Need rated layouts from at least 5 different plots.")
+    cv = GroupKFold(n_splits=5)
 
-    rf = RandomForestRegressor(n_estimators=300, max_depth=6, min_samples_leaf=3, random_state=42)
+    models = ml_models()
     candidates = {
         "mean_baseline": (DummyRegressor(strategy="mean"), X),
         "rule_score_only": (LinearRegression(), df[["rule_score"]]),
-        "random_forest": (rf, X),
+        **{name: (model, X) for name, model in models.items()},
     }
     results = {}
     for name, (model, Xm) in candidates.items():
-        pred = cross_val_predict(model, Xm, y, cv=cv)
+        pred = cross_val_predict(model, Xm, y, cv=cv, groups=groups)
         results[name] = {
             "cv_mae": round(mean_absolute_error(y, pred), 3),
             "cv_r2": round(r2_score(y, pred), 3),
@@ -93,36 +110,39 @@ def main():
             if name != "mean_baseline" else None,
         }
 
-    print("\n5-fold cross-validation (lower MAE = better):")
+    print("\n5-fold cross-validation, unseen plots (lower MAE = better):")
     for name, r in results.items():
         print(f"  {name:16s} MAE={r['cv_mae']:.3f}  R2={r['cv_r2']:.3f}  Spearman={r['cv_spearman']}")
 
-    rf.fit(X, y)
-    importance = sorted(zip(FEATURE_NAMES, rf.feature_importances_), key=lambda t: -t[1])
+    chosen = min(models, key=lambda name: results[name]["cv_mae"])
+    model = models[chosen].fit(X, y)
+    importance = sorted(zip(FEATURE_NAMES, model.feature_importances_), key=lambda t: -t[1])
     best = min(results, key=lambda k: results[k]["cv_mae"])
     agreement = rater_agreement(ratings)
 
     metadata = {
-        "model_type": "RandomForestRegressor",
+        "model_type": {"random_forest": "RandomForest", "xgboost": "XGBoost"}[chosen],
         "trained_at": datetime.now().isoformat(timespec="seconds"),
         "n_layouts": int(len(df)),
+        "n_plots": int(groups.nunique()),
         "n_ratings": int(len(ratings)),
         "target": "average human rating 1-5",
         "cv_results": results,
-        "rf_beats_baselines": best == "random_forest",
+        "cv_mae": results[chosen]["cv_mae"],
+        "beats_baselines": best == chosen,
         "rater_mean_abs_difference": agreement,
         "feature_importance": {k: round(float(v), 4) for k, v in importance},
     }
     out_dir.mkdir(parents=True, exist_ok=True)
-    joblib.dump({"model": rf, "features": FEATURE_NAMES, "metadata": metadata}, out_dir / "layout_rf.joblib")
+    joblib.dump({"model": model, "features": FEATURE_NAMES, "metadata": metadata}, out_dir / "layout_model.joblib")
     with open(out_dir / "model_report.json", "w", encoding="utf-8") as f:
         json.dump(metadata, f, indent=2, ensure_ascii=False)
 
     print(f"\nTwo raters differ on average by {agreement} points (natural noise).")
     print("Top features:", ", ".join(f"{k}={v:.2f}" for k, v in importance[:5]))
-    if best != "random_forest":
-        print(f"\nHONEST NOTE: '{best}' did better than RandomForest. Say this in the report.")
-    print(f"\nSaved model to {out_dir / 'layout_rf.joblib'}")
+    if best != chosen:
+        print(f"\nHONEST NOTE: '{best}' did better than {chosen}. Say this in the report.")
+    print(f"\nSaved {chosen} to {out_dir / 'layout_model.joblib'}")
 
 
 if __name__ == "__main__":

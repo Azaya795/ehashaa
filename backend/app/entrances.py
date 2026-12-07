@@ -5,6 +5,7 @@ from math import hypot, isfinite
 from shapely.geometry import LineString, Point, Polygon
 
 from .plot_utils import SIDE_VECTORS, to_polygon
+from .regulations import Constraints
 
 
 GATE_WIDTHS = {"vehicle": 3.5, "pedestrian": 1.0}
@@ -63,6 +64,17 @@ def plan_entrances(boundary, street_side, hint=None, vehicle_count=None):
                 "required_edge_m": round(required + 2 * CORNER_MARGIN, 2)}
     return {"status": "placed", "gates": min(choices, key=lambda value: value[0])[1],
             "required_edge_m": round(required + 2 * CORNER_MARGIN, 2)}
+
+
+def frontage_constraints(boundary, street_side, hint=None, vehicle_count=None, **options):
+    """Plan the gates, then build the Constraints that keep their approaches free."""
+    entrances = plan_entrances(boundary, street_side, hint, vehicle_count)
+    vehicle = next((gate for gate in entrances["gates"] if gate["kind"] == "vehicle"), None)
+    gate = vehicle or next(iter(entrances["gates"]), None)
+    frontage = tuple(boundary[index - 1] for index in gate["edge"]) if gate else ()
+    return entrances, Constraints(street_side=street_side, frontage=frontage,
+                                  entrance_clearances=tuple(gate["clearance"] for gate in entrances["gates"]),
+                                  vehicle_gate=tuple(vehicle["point"]) if vehicle else (), **options)
 
 
 def _gate_pair(order, cursor, origin, direction, outward, edge):

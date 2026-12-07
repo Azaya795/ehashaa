@@ -1,14 +1,14 @@
 """
-Builds the layout RATING dataset (Member 3, Day 4).
+Builds the layout RATING dataset (Member 3): 15 real plots x 20 layouts = 300 layouts.
 
 What it does:
-  1. Makes many layouts (good AND bad) on sample + randomly shaped plots.
-  2. Saves a picture of each layout to data/ml/rating_images/L0001.png
-     (no scores on the picture, so raters are not influenced).
-  3. Saves the numeric features to data/ml/layouts_features.csv.
-  4. Gives each of the 5 raters a CSV to fill in:
-     data/ml/ratings_rater1.csv ... ratings_rater5.csv
-     Every layout is rated by 2 different people.
+  1. Reads the real ger-district fence outlines in data/real_plots/ (from OpenStreetMap + drawn by the team).
+  2. Places house, ger, parking and pit toilet (often garage and lawn, too) 20 times on each plot with
+     Shapely + random: about half of the layouts follow the rules, the rest are more or less careless,
+     because the model must also see BAD layouts.
+  3. Saves a 2D picture of each layout (no scores on it, so raters are not influenced).
+  4. Saves the numeric features to data/ml/v2/layouts_features.csv.
+  5. Gives each rater a CSV: 60 own layouts + 6 shared with the next rater (to measure how much people disagree).
 
 Run from the backend folder:
     python -m app.ml.build_rating_set
@@ -16,137 +16,140 @@ Run from the backend folder:
 import argparse
 import json
 import random
-from pathlib import Path
 
 import matplotlib
 
 matplotlib.use("Agg")  # draw images without opening windows
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
+from matplotlib.patches import Circle  # noqa: E402
+from shapely.geometry import Polygon  # noqa: E402
 
-from app.compliance import check_compliance  # noqa: E402
-from app.layout_generator import STRATEGIES, generate_one, generate_random  # noqa: E402
-from app.metrics import compute_metrics, rule_score  # noqa: E402
+from app.entrances import frontage_constraints  # noqa: E402
+from app.evaluation import measure  # noqa: E402
+from app.labeling import RATING_SET, REAL_PLOTS  # noqa: E402
+from app.layout_generator import STRATEGIES, generate_one, generate_random, to_output  # noqa: E402
 from app.ml.features import FEATURE_NAMES, extract_features  # noqa: E402
-from app.plot_utils import load_samples, rectangle  # noqa: E402
-from app.regulations import Constraints  # noqa: E402
+from app.optimizer import LayoutProblem  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[3]
-OUT_DIR = ROOT / "data" / "ml"
-COLORS = {"house": "#e07a5f", "garage": "#7d8597", "parking": "#f2cc8f", "green": "#81b29a"}
-LABELS = {"house": "House", "garage": "Garage", "parking": "Parking", "green": "Green"}
-
-
-def random_plot(rng):
-    shape = rng.choice(["rect", "rect", "trapezoid", "L"])
-    w, l = rng.uniform(15, 40), rng.uniform(18, 45)
-    if shape == "rect":
-        return rectangle(round(w, 1), round(l, 1))
-    if shape == "trapezoid":
-        cut = rng.uniform(2, w * 0.3)
-        return [[0, 0], [w, 0], [w - cut, l], [0, l]]
-    cw, cl = w * rng.uniform(0.3, 0.5), l * rng.uniform(0.3, 0.5)
-    return [[0, 0], [w, 0], [w, l - cl], [w - cw, l - cl], [w - cw, l], [0, l]]
+COLORS = {"house": "#c48466", "ger": "#e8dcc6", "garage": "#8c9b97", "parking": "#c9cbc5", "toilet": "#91664c",
+          "green": "#9ebc69"}
+LABELS = {"house": "Байшин", "ger": "Гэр", "garage": "Гараж", "parking": "Зогсоол", "toilet": "Жорлон", "green": "Зүлэг"}
+SHARED = 6
 
 
 def random_objects(rng):
-    objs = [{"type": "house", "width": rng.choice([8, 9, 10, 12]), "length": rng.choice([8, 10, 12])}]
-    if rng.random() < 0.8:
-        objs.append({"type": "garage", "width": rng.choice([3.5, 4, 6]), "length": 6})
-    if rng.random() < 0.8:
-        objs.append({"type": "parking", "width": rng.choice([5, 6]), "length": 5})
-    if rng.random() < 0.9:
-        objs.append({"type": "green", "width": rng.choice([5, 6, 8, 10]), "length": rng.choice([5, 6, 8, 10])})
+    w, l = rng.choice([(8, 6.3), (8, 7.5), (10, 8), (10, 10), (12, 8)])
+    ger = rng.choice([5, 6])
+    objs = [{"type": "house", "width": w, "length": l}, {"type": "ger", "width": ger, "length": ger},
+            {"type": "parking", "width": 2.5, "length": 5, "vehicles": 1},
+            {"type": "toilet", "width": 1.2, "length": 1.5}]
+    if rng.random() < 0.4:
+        objs.append({"type": "garage", "width": 4, "length": 6})
+    if rng.random() < 0.6:
+        objs.append({"type": "green", "width": rng.choice([6, 8, 10]), "length": rng.choice([6, 8, 10])})
     return objs
 
 
-def draw(boundary, objects, path):
-    fig, ax = plt.subplots(figsize=(4, 4), dpi=90)
+def draw(boundary, objects, gates, path):
+    fig, ax = plt.subplots(figsize=(5.2, 5.2), dpi=100)
     xs, ys = zip(*(boundary + [boundary[0]]))
-    ax.fill(xs, ys, color="#f4f1de", zorder=0)
-    ax.plot(xs, ys, color="black", linewidth=2)
-    for o in objects:
-        if not o["placed"]:
-            continue
-        px, py = zip(*(o["polygon"] + [o["polygon"][0]]))
-        ax.fill(px, py, color=COLORS[o["type"]], alpha=0.85, edgecolor="black")
-        cx, cy = sum(px[:-1]) / 4, sum(py[:-1]) / 4
-        ax.text(cx, cy, LABELS[o["type"]], ha="center", va="center", fontsize=7)
+    ax.fill(xs, ys, color="#f1f3e6", zorder=0)
+    ax.plot(xs, ys, color="#465b3e", linewidth=2.5)
+    # Lawns first: a careless layout may put a building on top of one.
+    for o in sorted((o for o in objects if o["placed"]), key=lambda o: o["type"] != "green"):
+        shape = Polygon(o["polygon"])
+        if o["type"] == "ger":
+            ax.add_patch(Circle((shape.centroid.x, shape.centroid.y), o["width"] / 2, facecolor=COLORS["ger"],
+                                edgecolor="#333", alpha=.9))
+        else:
+            ax.fill(*shape.exterior.xy, facecolor=COLORS[o["type"]], edgecolor="#333", alpha=.9)
+        ax.annotate(LABELS[o["type"]], (shape.centroid.x, shape.centroid.y), ha="center", va="center", fontsize=8,
+                    xytext=(0, 10 if o["type"] == "toilet" else 0), textcoords="offset points")
+    for gate in gates:
+        (x1, y1), (x2, y2) = gate["start"], gate["end"]
+        ax.plot([x1, x2], [y1, y2], color="#c0392b", linewidth=6, solid_capstyle="butt")
+        if gate["kind"] == "vehicle":
+            inner = Polygon(gate["clearance"]).centroid
+            mx, my = (x1 + x2) / 2, (y1 + y2) / 2
+            ax.annotate("Хаалга\n(гудамж)", (mx, my), (mx - 2.0 * (inner.x - mx), my - 2.0 * (inner.y - my)),
+                        ha="center", va="center", fontsize=8, color="#c0392b")
+    left, bottom, right, top = min(xs), max(ys), max(xs), min(ys)
+    ax.plot([left, left + 5], [bottom + 4.5] * 2, color="black", linewidth=2)
+    ax.text(left + 2.5, bottom + 4, "5 м", ha="center", fontsize=8)
+    ax.annotate("", (right + 3, top), (right + 3, top + 5), arrowprops={"arrowstyle": "->"})  # north is up
+    ax.text(right + 3, top - .5, "Х", ha="center", va="bottom", fontsize=10)
     missing = [LABELS[o["type"]] for o in objects if not o["placed"]]
-    title = "STREET (top)" + (f"\nNOT PLACED: {', '.join(missing)}" if missing else "")
-    ax.set_title(title, fontsize=8)
+    if missing:
+        ax.set_title(f"БАГТААГҮЙ: {', '.join(missing)}", fontsize=9)
+    ax.set_xlim(left - 5, right + 5)
+    ax.set_ylim(bottom + 5.5, top - 5)  # y grows down, like the web app
     ax.set_aspect("equal")
-    ax.invert_yaxis()  # y grows down, like the web app
     ax.axis("off")
-    fig.tight_layout()
-    fig.savefig(path)
+    fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
+
+
+def one_layout(plot, rng):
+    """Returns (source label, Constraints, gates, objects)."""
+    boundary = plot["boundary"]
+    entrances, cons = frontage_constraints(boundary, plot["street_side"], plot["gate_hint"], 1)
+    objects = random_objects(rng)
+    kind = rng.choices(["strategy", "valid", "careless"], [.15, .4, .45])[0]
+    if kind == "strategy":
+        _, strategy, _ = rng.choice(STRATEGIES)
+        return f"strategy:{strategy}", cons, entrances["gates"], generate_one(boundary, objects, strategy, cons)
+    if kind == "valid":  # the same random placement as generation 0 of the genetic algorithm
+        problem = LayoutProblem(boundary, objects, cons)
+        return "random:valid", cons, entrances["gates"], to_output(problem.frame, problem.items(problem.random_genes()))
+    sloppiness = rng.choice([0.2, 0.4, 0.7])
+    return f"random:sloppiness={sloppiness}", cons, entrances["gates"], \
+        generate_random(boundary, objects, rng, cons, sloppiness)
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--n", type=int, default=250, help="number of layouts")
+    parser.add_argument("--per-plot", type=int, default=20)
     parser.add_argument("--raters", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
+    for path in RATING_SET.glob("ratings_rater*.csv"):
+        if pd.read_csv(path)["rating"].notna().any():
+            raise SystemExit(f"STOP: {path.name} already has ratings. New pictures would not match them.\n"
+                             "If you really want to start again, move the data/ml/v2 folder away first.")
+    plots = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(REAL_PLOTS.glob("*.json"))]
+    if not plots:
+        raise SystemExit("No plots in data/real_plots. Run: python -m app.ml.fetch_real_plots")
+
     rng = random.Random(args.seed)
-    img_dir = OUT_DIR / "rating_images"
+    random.seed(args.seed)  # LayoutProblem uses the global generator
+    img_dir = RATING_SET / "rating_images"
     img_dir.mkdir(parents=True, exist_ok=True)
-    samples = [s["boundary"] for s in load_samples()]
 
+    jobs = [plot for plot in plots for _ in range(args.per_plot)]
+    rng.shuffle(jobs)  # every rater sees every kind of plot
     rows, records = [], []
-    i = 0
-    while i < args.n:
-        boundary = rng.choice(samples) if rng.random() < 0.4 else random_plot(rng)
-        objects = random_objects(rng)
-        # Half follow the Mongolian norms, half use simple custom spacing (more variety).
-        if rng.random() < 0.5:
-            cons = Constraints(mode="standard")
-        else:
-            cons = Constraints(mode="custom", min_spacing=rng.choice([1.0, 2.0, 3.0]),
-                               setback=rng.choice([0.5, 1.5, 3.0]))
-        if rng.random() < 0.35:
-            _, strategy, _ = rng.choice(STRATEGIES)
-            placed = generate_one(boundary, objects, strategy, cons)
-            source = f"strategy:{strategy}:{cons.mode}"
-        else:
-            sloppiness = rng.choice([0.0, 0.0, 0.3, 0.6])
-            placed = generate_random(boundary, objects, rng, cons, sloppiness)
-            source = f"random:{cons.mode}:sloppiness={sloppiness}"
-
-        m = compute_metrics(boundary, placed, cons)
-        _, summary = check_compliance(m, placed)
-        m["norm_fail_count"] = summary["failed"]
-        i += 1
+    for i, plot in enumerate(jobs, start=1):
         layout_id = f"L{i:04d}"
-        draw(boundary, placed, img_dir / f"{layout_id}.png")
-        rows.append({"layout_id": layout_id, "source": source, "rule_score": rule_score(m, summary),
-                     **dict(zip(FEATURE_NAMES, extract_features(m)))})
-        records.append({"layout_id": layout_id, "boundary": boundary, "objects": placed,
-                        "mode": cons.mode, "min_spacing": cons.min_spacing, "setback": cons.setback})
+        source, cons, gates, objects = one_layout(plot, rng)
+        measured = measure(plot["boundary"], objects, cons)
+        draw(plot["boundary"], objects, gates, img_dir / f"{layout_id}.png")
+        rows.append({"layout_id": layout_id, "plot_id": plot["id"], "source": source, "rule_score": measured["rule_score"],
+                     **dict(zip(FEATURE_NAMES, extract_features(measured["metrics"])))})
+        records.append({"layout_id": layout_id, "plot_id": plot["id"], "objects": objects})
 
-    pd.DataFrame(rows).to_csv(OUT_DIR / "layouts_features.csv", index=False)
-    with open(OUT_DIR / "layouts.jsonl", "w", encoding="utf-8") as f:
+    pd.DataFrame(rows).to_csv(RATING_SET / "layouts_features.csv", index=False)
+    with open(RATING_SET / "layouts.jsonl", "w", encoding="utf-8") as f:
         for r in records:
-            f.write(json.dumps(r) + "\n")
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
-    # Each layout goes to 2 different raters.
-    per_rater = {r: [] for r in range(1, args.raters + 1)}
-    for idx, row in enumerate(rows):
-        a = idx % args.raters + 1
-        b = (idx + 1) % args.raters + 1
-        per_rater[a].append(row["layout_id"])
-        per_rater[b].append(row["layout_id"])
-    for r, ids in per_rater.items():
-        path = OUT_DIR / f"ratings_rater{r}.csv"
-        if path.exists():
-            print(f"SKIP {path.name} (already exists - not overwriting your ratings)")
-            continue
-        pd.DataFrame({"layout_id": ids, "rating": [""] * len(ids)}).to_csv(path, index=False)
-
-    print(f"Created {len(rows)} layouts in {img_dir}")
-    print("Next: each member opens data/ml/ratings_raterN.csv and fills 'rating' (1-5).")
+    own = [[row["layout_id"] for row in rows[r::args.raters]] for r in range(args.raters)]
+    for r in range(args.raters):
+        ids = own[r] + own[(r + 1) % args.raters][:SHARED]
+        pd.DataFrame({"layout_id": ids, "rating": ""}).to_csv(RATING_SET / f"ratings_rater{r + 1}.csv", index=False)
+    print(f"Created {len(rows)} layouts of {len(plots)} plots in {img_dir}")
+    print(f"Next: LABELING=1 in backend/.env, open the app, page 'Үнэлгээ'. {len(own[0]) + SHARED} layouts per person.")
 
 
 if __name__ == "__main__":

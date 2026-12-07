@@ -11,7 +11,7 @@ import rasterio
 from rasterio.errors import RasterioError
 from rasterio.warp import transform
 from rasterio.windows import Window
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Polygon
 from shapely.ops import nearest_points
 
 from .plot_utils import PlotError, plot_info, to_polygon
@@ -21,7 +21,10 @@ DEM_NAME = "Copernicus GLO-30"
 ROAD_SOURCE = "© OpenStreetMap contributors"
 DEM_BUCKET = "https://copernicus-dem-30m.s3.amazonaws.com"
 LOCAL_DEM = Path(__file__).resolve().parents[3] / "sample-data/field/real/ulaanbaatar-elevation-glo30.tif"
-ROAD_API = "https://api.openstreetmap.org/api/0.6/map"
+OVERPASS_API = "https://overpass-api.de/api/interpreter"
+ROAD_API = "https://api.openstreetmap.org/api/0.6/map"  # used when Overpass is busy
+OSM_HEADERS = {"User-Agent": "eHashaa/0.1 (cadastral planning demo)"}
+NEIGHBOR_RADIUS_M = 25
 ROAD_CLASSES = {"primary", "secondary", "tertiary", "unclassified", "residential", "living_street", "service", "track"}
 ROAD_OUTWARD = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}
 LONG_LAT = ((87, 120), (41, 53))
@@ -147,15 +150,41 @@ def terrain(plot):
     return {"status": "unavailable", "source": DEM_NAME}
 
 
-def _road_lines(xml, metric_epsg, origin):
-    root = ElementTree.fromstring(xml)
+def _local_nodes(root, metric_epsg, origin):
     nodes = root.findall("node")
     if not nodes:
-        return []
+        return {}
     longitude = [float(node.attrib["lon"]) for node in nodes]
     latitude = [float(node.attrib["lat"]) for node in nodes]
     east, north = transform(4326, metric_epsg, longitude, latitude)
-    local = {node.attrib["id"]: (x - origin[0], origin[1] - y) for node, x, y in zip(nodes, east, north)}
+    return {node.attrib["id"]: (x - origin[0], origin[1] - y) for node, x, y in zip(nodes, east, north)}
+
+
+def _neighbor_buildings(xml, metric_epsg, origin, boundary):
+    """Mapped buildings around the plot, in plot meters. Buildings standing inside the plot are the user's own."""
+    root = ElementTree.fromstring(xml)
+    local = _local_nodes(root, metric_epsg, origin)
+    plot = to_polygon(boundary)
+    found = []
+    for way in root.findall("way"):
+        if not any(tag.attrib["k"] == "building" and tag.attrib["v"] != "no" for tag in way.findall("tag")):
+            continue
+        refs = [node.attrib["ref"] for node in way.findall("nd")]
+        if len(refs) < 4 or refs[0] != refs[-1] or any(ref not in local for ref in refs):
+            continue
+        shape = Polygon([local[ref] for ref in refs])
+        if not shape.is_valid or plot.contains(shape.centroid) or shape.distance(plot) > NEIGHBOR_RADIUS_M:
+            continue
+        shape = shape.difference(plot)  # satellite tracing is ~1-2 m off, so a wall may cross the fence
+        if shape.geom_type == "Polygon" and shape.area > 4:
+            points = [[round(x, 2), round(y, 2)] for x, y in shape.simplify(.1).exterior.coords[:-1]]
+            found.append((shape.distance(plot), points))
+    return [points for _, points in sorted(found, key=lambda item: item[0])[:40]]
+
+
+def _road_lines(xml, metric_epsg, origin):
+    root = ElementTree.fromstring(xml)
+    local = _local_nodes(root, metric_epsg, origin)
     roads = []
     for way in root.findall("way"):
         tags = {tag.attrib["k"]: tag.attrib["v"] for tag in way.findall("tag")}
@@ -215,22 +244,40 @@ def _gate_candidate(boundary, roads):
         "status": "none", "source": ROAD_SOURCE}
 
 
-def access(plot):
+def _osm_xml(plot):
+    """Roads and buildings around the plot: Overpass first, the plain OSM API if it is busy."""
     lons, lats = zip(*plot["lonlat"])
     lat_pad = 0.0018
     lon_pad = lat_pad / cos(radians(sum(lats) / len(lats)))
-    bounds = [min(lons) - lon_pad, min(lats) - lat_pad, max(lons) + lon_pad, max(lats) + lat_pad]
+    west, south, east, north = min(lons) - lon_pad, min(lats) - lat_pad, max(lons) + lon_pad, max(lats) + lat_pad
+    box = f"({south:.5f},{west:.5f},{north:.5f},{east:.5f})"
+    query = f"[out:xml][timeout:8];(way[highway]{box};way[building]{box};);(._;>;);out;"
     try:
-        response = httpx.get(ROAD_API, params={"bbox": ",".join(f"{value:.5f}" for value in bounds)},
-                             headers={"User-Agent": "eHashaa/0.1 (cadastral planning demo)"}, timeout=9)
+        response = httpx.post(OVERPASS_API, data={"data": query}, headers=OSM_HEADERS, timeout=9)
         response.raise_for_status()
-        roads = _road_lines(response.content, plot["metric_epsg"], plot["origin_m"])
-        return _gate_candidate(plot["boundary"], roads)
+        # Overpass reports a timeout inside a normal 200 answer.
+        if b"<remark>" not in response.content:
+            return response.content
+    except httpx.HTTPError:
+        pass
+    response = httpx.get(ROAD_API, params={"bbox": f"{west:.5f},{south:.5f},{east:.5f},{north:.5f}"},
+                         headers=OSM_HEADERS, timeout=9)
+    response.raise_for_status()
+    return response.content
+
+
+def surroundings(plot):
+    """Where the road is (-> gate) and which neighbour buildings are mapped (-> rule R11)."""
+    try:
+        xml = _osm_xml(plot)
+        roads = _road_lines(xml, plot["metric_epsg"], plot["origin_m"])
+        return {"access": _gate_candidate(plot["boundary"], roads),
+                "neighbors": _neighbor_buildings(xml, plot["metric_epsg"], plot["origin_m"], plot["boundary"])}
     except (httpx.HTTPError, RasterioError, ElementTree.ParseError, ValueError):
-        return {"status": "unavailable", "source": ROAD_SOURCE}
+        return {"access": {"status": "unavailable", "source": ROAD_SOURCE}, "neighbors": []}
 
 
 def site_context(plot):
     with ThreadPoolExecutor(max_workers=2) as pool:
-        heights, roads = pool.submit(terrain, plot), pool.submit(access, plot)
-        return {"terrain": heights.result(), "access": roads.result()}
+        heights, around = pool.submit(terrain, plot), pool.submit(surroundings, plot)
+        return {"terrain": heights.result(), **around.result()}

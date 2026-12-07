@@ -7,13 +7,14 @@ COORDINATE RULE (everyone follows this):
     (same as SVG and images). North is UP.
   - The street can be on any side: street_side = top | bottom | left | right.
 """
-from typing import Dict, List, Literal, Optional
+from typing import Annotated, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, FiniteFloat, model_validator
+from shapely.geometry import Polygon
 
 Point = List[float]  # [x, y]
 ObjectType = Literal["house", "garage", "parking", "green", "ger", "greenhouse", "toilet", "garden", "waste",
-                     "playground", "basketball", "tank"]
+                     "playground", "basketball", "tank", "well"]
 Source = Literal["claude", "gemini", "template"]
 Position = tuple[FiniteFloat, FiniteFloat]
 
@@ -46,12 +47,17 @@ class GenerateRequest(BaseModel):
     fill_open_space: bool = False
     exclude_suggestions: list[Literal["waste", "playground", "basketball"]] = Field(default_factory=list, max_length=3)
     red_line: Optional[tuple[Position, Position]] = None
+    neighbors: List[Annotated[List[Position], Field(min_length=3, max_length=200)]] = Field(
+        default_factory=list, max_length=60, description="neighbour buildings in plot meters (from site-context)")
     infrastructure: Infrastructure = Field(default_factory=Infrastructure)
 
     @model_validator(mode="after")
     def validate_red_line(self):
         if self.red_line and self.red_line[0] == self.red_line[1]:
             raise ValueError("Улаан шугамын хоёр цэг өөр байх ёстой.")
+        for points in self.neighbors:
+            if not Polygon(points).is_valid:
+                raise ValueError("Хөршийн барилгын хүрээ буруу байна.")
         return self
 
 
@@ -75,6 +81,12 @@ class PixelBoundaryRequest(BaseModel):
     calibration_p1: Point
     calibration_p2: Point
     calibration_distance_m: float = Field(gt=0, description="real distance between p1 and p2")
+
+
+class RatingRequest(BaseModel):
+    rater: int = Field(ge=1, le=20)
+    layout_id: str = Field(pattern=r"^L\d{4}$")
+    rating: int = Field(ge=1, le=5)
 
 
 class AskRequest(BaseModel):
@@ -147,3 +159,5 @@ class GenerateResponse(BaseModel):
     entrances: dict = Field(default_factory=dict)
     red_line: Optional[tuple[Position, Position]] = None
     vehicle_count: Optional[int] = None
+    neighbors: List[List[Point]] = Field(default_factory=list)
+    optimization: dict = Field(default_factory=dict)

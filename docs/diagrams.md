@@ -5,19 +5,23 @@ GitHub дээр Mermaid диаграм автоматаар зураг болж 
 ## 1. System architecture
 ```mermaid
 flowchart LR
-  U[Хэрэглэгч / Browser] --> FE[React + Vite<br/>SVG visualization]
+  U[Хэрэглэгч / Browser] --> FE[React + Vite<br/>Leaflet, 3D, SVG]
   FE -- JSON / HTTP --> API[FastAPI]
   subgraph Backend
     API --> PU[plot_utils<br/>Shapely polygon]
     API --> IU[image_utils<br/>OpenCV + calibration]
-    API --> GEN[layout_generator<br/>GEOMETRY / rule-based]
-    GEN --> MET[metrics<br/>area, utilization, violations]
-    MET --> ML[ml/predictor<br/>RandomForest]
+    API --> CAD[cadastral<br/>UTM, налуу, зам, хөрш]
+    CAD -.-> OSM[(OpenStreetMap<br/>Overpass)]
+    API --> GEN[optimizer<br/>DEAP генетик алгоритм]
+    GEN --> HARD[layout_generator<br/>хатуу дүрэм, Shapely]
+    GEN --> MET[evaluation<br/>metrics + норм]
+    MET --> ML[ml/predictor<br/>XGBoost / RandomForest]
+    ML -- 1-5 оноо --> GEN
     MET --> EX[explainer]
-    EX -. API key байвал .-> GEM[(Claude / Gemini API)]
-    API --> DB[(SQLite)]
+    EX -. API key байвал .-> GEM[(Gemini 2.5 Flash / Claude)]
+    API --> DB[(Supabase / SQLite)]
   end
-  TR[ml/train_model] --> MODEL[(layout_rf.joblib)]
+  TR[ml/train_model] --> MODEL[(layout_model.joblib)]
   RATE[(Хүний үнэлгээ<br/>ratings_rater*.csv)] --> TR
   MODEL --> ML
 ```
@@ -27,6 +31,7 @@ flowchart LR
 flowchart LR
   user((Хэрэглэгч<br/>газар эзэмшигч / архитектор))
   team((Баг / ML engineer))
+  user --> UC0[Хиймэл дагуулын зураг дээр хашаа зурах]
   user --> UC1[Жишээ газар сонгох]
   user --> UC2[Газрын хэмжээ оруулах]
   user --> UC3[Кадастрын зураг upload хийх]
@@ -44,20 +49,24 @@ flowchart LR
 ```mermaid
 flowchart TD
   A[Газар оруулах] --> B{Ямар аргаар?}
+  B -- Газрын зураг --> Z[Булан товших → UTM метр<br/>+ OSM орц, хөрш] --> P
   B -- Sample --> P[Polygon, метр]
   B -- Өргөн × урт --> P
   B -- Зураг --> C[Цэг дарах эсвэл OpenCV санал]
   C --> D[2 цэгээр масштаб calibrate]
   D --> P
   P --> E[Объект + зайн дүрэм сонгох]
-  E --> F[3 стратегиар layout үүсгэх]
-  F --> G[Шалгах: хил дотор, давхцалгүй, зай]
-  G --> H[Metric тооцох + rule_score]
-  H --> I{ML model байна уу?}
-  I -- Тийм --> J[ML оноогоор эрэмбэлэх]
-  I -- Үгүй --> K[rule_score-оор эрэмбэлэх]
-  J --> L{Claude / Gemini?}
-  K --> L
+  E --> F[Generation 0: 50 хувилбар]
+  F --> G{Хатуу дүрэм хангасан уу?}
+  G -- Үгүй --> X[0 оноо, хасагдана]
+  G -- Тийм --> I{ML model байна уу?}
+  I -- Тийм --> J[ML оноо 1-5]
+  I -- Үгүй --> K[rule_score]
+  J --> S[Selection, crossover, mutation]
+  K --> S
+  S -- 10 үе хүртэл --> G
+  S --> T[Ялгаатай Top-3]
+  T --> L{Gemini / Claude?}
   L -- Амжилттай --> M[AI тайлбар]
   L -- Үгүй/алдаа --> N[Template тайлбар]
   M --> O[SVG + хүснэгт + тайлбар харуулах]

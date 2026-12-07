@@ -82,13 +82,21 @@ SYSTEM = (
     "(2) Норм дурдах бүрдээ (R6) гэх мэтээр дугаарыг нь иш тат. "
     "(3) 'not_checked' төлөвтэй дүрмийг хангасан гэж бүү хэл. "
     "(4) Зөвлөмж нь тодорхой, тоотой байна (жишээ нь 'ногоон талбайг 40 м²-аар нэмэх'). "
-    "(5) Энгийн, ойлгомжтой Монгол хэлээр бич. (6) Зөвхөн JSON буцаа."
+    "(5) Энгийн, ойлгомжтой Монгол хэлээр бич. (6) Зөвхөн JSON буцаа. "
+    "(7) Хувилбар бүрийн summary-д нарны тусгал (house_south_open_m, house_south_deviation_deg), "
+    "салхины чиглэл (context.wind ба жорлонгийн байрлал), орц гарц (parking_to_gate_m)-ын хувьд "
+    "яагаад тохиромжтой эсвэл тохиромжгүйг тайлбарла. Өгөгдөл нь null бол тэр сэдвийг алгас."
+    # The 15 clauses that matter for a ger-district yard go straight into the system prompt (no vector DB needed).
+    "\n\nНОРМ ДҮРМИЙН ЗААЛТУУД:\n"
+    + "\n".join(f"{rid}: {r['title']}. Эх сурвалж: {r['source']}. \"{r['text']}\"" for rid, r in RULES.items())
+    + "\n\nБАРИМТ БИЧГҮҮД:\n" + "\n".join(f"{k}: {v}" for k, v in DOCS.items())
 )
+
+WIND = ("Улаанбаатарт хойд, баруун хойд зүгийн салхи зонхилдог гэсэн ерөнхий таамаг. "
+        "Тухайн газрын хэмжилт биш тул газар дээр нягтална.")
 
 
 def _prompt(layouts, context):
-    rules = "\n".join(f"{rid}: {r['title']}. Эх сурвалж: {r['source']}. \"{r['text']}\"" for rid, r in RULES.items())
-    docs = "\n".join(f"{k}: {v}" for k, v in DOCS.items())
     data = [
         {
             "id": l["id"], "strategy": l["strategy_label"], "rank": l["rank"],
@@ -97,17 +105,21 @@ def _prompt(layouts, context):
                 "land_area", "building_area", "green_area", "utilization_pct", "building_coverage_pct",
                 "green_pct", "open_area_pct", "placed_count", "requested_count", "house_to_street_m",
                 "house_to_neighbor_m", "garage_to_house_m", "garage_to_street_m", "parking_to_street_m",
-                "house_south_open_m")},
+                "house_south_open_m", "house_south_deviation_deg", "parking_to_gate_m", "toilet_to_dwelling_m",
+                "toilet_to_well_m", "house_to_neighbor_building_m")},
             "objects": [{"type": o["type"], "size_m": [o["width"], o["length"]], "placed": o["placed"],
+                         # meters from the north-west corner of the plot: x to the east, y to the SOUTH
+                         "center_east_south_m": [round(sum(p[i] for p in o["polygon"]) / len(o["polygon"]), 1) for i in (0, 1)]
+                         if o["placed"] else None,
                          "note": o.get("note", "")} for o in l["objects"]],
             "compliance": [{k: c[k] for k in ("rule_id", "status", "requirement", "actual")} for c in l["compliance"]],
         }
         for l in layouts
     ]
+    site = {**context, "wind": WIND}
     ids = ", ".join(f'"{l["id"]}"' for l in layouts)
     return (
-        f"НОРМ ДҮРМИЙН ЗААЛТУУД:\n{rules}\n\nБАРИМТ БИЧГҮҮД:\n{docs}\n\n"
-        f"ТАЛБАЙН НӨХЦӨЛ:\n{json.dumps(context, ensure_ascii=False)}\n\n"
+        f"ТАЛБАЙН НӨХЦӨЛ:\n{json.dumps(site, ensure_ascii=False)}\n\n"
         f"LAYOUT ХУВИЛБАРУУД:\n{json.dumps(data, ensure_ascii=False)}\n\n"
         "Хариуг JSON-оор өг: overall = хувилбаруудыг харьцуулж аль нь яагаад "
         "тохиромжтойг 2-3 өгүүлбэрээр; layouts = хувилбар бүрт {id, summary (1-2 өгүүлбэр), pros, cons, "
