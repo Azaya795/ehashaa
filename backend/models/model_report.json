@@ -1,0 +1,56 @@
+{
+  "model_type": "RandomForest",
+  "trained_at": "2026-12-07T20:33:25",
+  "n_layouts": 300,
+  "n_plots": 15,
+  "n_ratings": 330,
+  "target": "average human rating 1-5",
+  "cv_results": {
+    "mean_baseline": {
+      "cv_mae": 1.042,
+      "cv_r2": -0.004,
+      "cv_spearman": null
+    },
+    "rule_score_only": {
+      "cv_mae": 0.767,
+      "cv_r2": 0.332,
+      "cv_spearman": 0.609
+    },
+    "random_forest": {
+      "cv_mae": 0.804,
+      "cv_r2": 0.317,
+      "cv_spearman": 0.576
+    },
+    "xgboost": {
+      "cv_mae": 0.859,
+      "cv_r2": 0.243,
+      "cv_spearman": 0.542
+    }
+  },
+  "cv_mae": 0.804,
+  "beats_baselines": false,
+  "rater_mean_abs_difference": 0.867,
+  "feature_importance": {
+    "overlap_count": 0.3268,
+    "boundary_violations": 0.1117,
+    "min_gap_m": 0.0609,
+    "building_coverage_pct": 0.0519,
+    "toilet_to_dwelling_m": 0.0485,
+    "house_to_street_m": 0.0471,
+    "green_pct": 0.0426,
+    "norm_fail_count": 0.0405,
+    "house_south_open_m": 0.0403,
+    "open_area_pct": 0.038,
+    "utilization_pct": 0.0339,
+    "house_to_neighbor_m": 0.0338,
+    "parking_to_street_m": 0.0318,
+    "parking_to_gate_m": 0.0228,
+    "land_area": 0.0174,
+    "garage_to_house_m": 0.015,
+    "house_south_deviation_deg": 0.0143,
+    "placed_ratio": 0.0117,
+    "house_south_facade_ratio": 0.0089,
+    "spacing_violations": 0.0022,
+    "toilet_to_well_m": 0.0
+  }
+}
