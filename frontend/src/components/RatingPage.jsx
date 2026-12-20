@@ -72,7 +72,7 @@ export default function RatingPage() {
     <progress value={done} max={rows.length} aria-label="Үнэлсэн хувь" />
     {done === rows.length && <p className="ok">Бүгдийг үнэллээ. data/ml/v2/ratings_rater{rater}.csv файлаа commit хийгээрэй.</p>}
     <img key={row.layout_id} src={api.ratingImage(row.layout_id)} alt={`Хувилбар ${row.layout_id}`} />
-    <p className="hint">{row.layout_id} · Энэ хашаанд амьдрахад хэр тохиромжтой вэ?</p>
+    <p className="hint">{row.layout_id} · Энэ хашаанд амьдрахад хэр тохиромжтой вэ ?</p>
     <div className="rating-buttons">{[1, 2, 3, 4, 5].map((value) => <button key={value} type="button" disabled={saving}
       className={row.rating === String(value) ? 'active' : ''} aria-pressed={row.rating === String(value)} onClick={() => rate(value)}>
       <strong>{value}</strong><span>{MEANING[value]}</span>

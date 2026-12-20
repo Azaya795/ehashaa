@@ -11,32 +11,13 @@ import ObjectSelector from './components/ObjectSelector'
 import ResultsTable from './components/ResultsTable'
 import RulesAsk from './components/RulesAsk'
 import { AI_NAMES, DEFAULT_OBJECTS, GATE_INFO, replaceObject, SLOPE_LABELS, SUGGESTED_TYPES, TYPE_INFO } from './constants'
+import { DEMO_BOUNDARY, DEMO_GATES, DEMO_OBJECTS, DEMO_ZONES } from './demo'
+import Landing from './components/Landing'
 
 const PlotScene = lazy(() => import('./components/PlotScene'))
 const MapDraw = lazy(() => import('./components/MapDraw'))
 const RatingPage = lazy(() => import('./components/RatingPage'))
 
-const DEMO_BOUNDARY = [[0, 0], [38, 0], [41, 26], [2, 29]]
-const rectangle = (type, x, y, width, length) => ({
-  type, width, length, placed: true, polygon: [[x, y], [x + width, y], [x + width, y + length], [x, y + length]],
-})
-const DEMO_OBJECTS = [
-  rectangle('ger', 5, 4, 5, 5),
-  rectangle('house', 13, 4, 10, 8),
-  rectangle('parking', 26, 17, 5, 5),
-  rectangle('green', 5, 15, 11, 10),
-  rectangle('garden', 29, 3, 6, 6),
-  rectangle('greenhouse', 25, 3, 3, 6),
-  rectangle('waste', 32, 22, 1.5, 1.5),
-  rectangle('playground', 18, 18, 5, 6),
-  rectangle('basketball', 32, 11, 7, 9),
-]
-const DEMO_GATES = [
-  { kind: 'vehicle', edge: [3, 4], width_m: 3.5, start: [30.25, 26.827], end: [26.76, 27.095],
-    clearance: [[30.25, 26.827], [26.76, 27.095], [26.55, 24.30], [30.04, 24.03]] },
-  { kind: 'pedestrian', edge: [3, 4], width_m: 1, start: [25.95, 27.158], end: [24.95, 27.235],
-    clearance: [[25.95, 27.158], [24.95, 27.235], [24.84, 25.74], [25.84, 25.66]] },
-]
 const NO_GATES = []
 const NO_OBJECTS = []
 const NO_NEIGHBORS = []
@@ -106,10 +87,17 @@ function measuredTerrain({ percent, bearing }) {
   return { grade_pct: grade, downhill_deg: bearing === '' ? null : Number(bearing), suitability, source: 'Гараар оруулсан' }
 }
 
+function initialTheme() {
+  const saved = localStorage.getItem('ehashaa-theme')
+  if (saved === 'light' || saved === 'dark') return saved
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+}
+
 export default function App() {
+  const [theme, setTheme] = useState(initialTheme)
   const [health, setHealth] = useState(null)
   const [healthError, setHealthError] = useState(null)
-  const [page, setPage] = useState('plan')
+  const [page, setPage] = useState('home')
   const [plot, setPlot] = useState(null)
   const [site, setSite] = useState(null)
   const [adopted, setAdopted] = useState(false)
@@ -124,6 +112,7 @@ export default function App() {
   const [redLine, setRedLine] = useState(null)
   const [redDraft, setRedDraft] = useState(null)
   const [showRedLine, setShowRedLine] = useState(true)
+  const [showZones, setShowZones] = useState(true)
   const [showSlope, setShowSlope] = useState(true)
   const [measuredGrade, setMeasuredGrade] = useState(EMPTY_GRADE)
   const [streetChosen, setStreetChosen] = useState(false)
@@ -149,6 +138,10 @@ export default function App() {
     || !Number.isInteger(Number(infrastructure.storage_days)) || Number(infrastructure.storage_days) < 1
     || Number(infrastructure.storage_days) > 30
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('ehashaa-theme', theme)
+  }, [theme])
   useEffect(() => { api.health().then(setHealth).catch((error) => setHealthError(error.message)) }, [])
   const imageUrl = plot?.image?.url
   useEffect(() => () => { if (imageUrl) URL.revokeObjectURL(imageUrl) }, [imageUrl])
@@ -317,12 +310,18 @@ export default function App() {
   const steep = terrain && terrain.grade_pct >= 9
   const visibleTerrain = showSlope ? terrain : null
   const visibleRedLine = showRedLine ? redLine : null
+  const zones = plot ? result?.buildable_zones ?? fit?.data?.buildable_zones ?? null : DEMO_ZONES
+  const visibleZones = showZones ? zones : null
+  const hasZones = Boolean(zones?.house?.length)
 
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand"><span className="brand-mark" aria-hidden="true" /><strong>eHashaa</strong></div>
+        <button type="button" className="brand" onClick={() => setPage('home')} aria-label="eHashaa нүүр хуудас">
+          <span className="brand-mark" aria-hidden="true" /><strong>eHashaa</strong></button>
         <nav aria-label="Үндсэн цэс">
+          <button className={page === 'home' ? 'current' : ''} aria-current={page === 'home' ? 'page' : undefined}
+            onClick={() => setPage('home')}>Танилцуулга</button>
           <button className={page === 'plan' ? 'current' : ''} aria-current={page === 'plan' ? 'page' : undefined}
             onClick={() => setPage('plan')}>Төлөвлөлт</button>
           <button className={page === 'rules' ? 'current' : ''} aria-current={page === 'rules' ? 'page' : undefined}
@@ -330,12 +329,19 @@ export default function App() {
           {health?.labeling && <button className={page === 'rating' ? 'current' : ''} aria-current={page === 'rating' ? 'page' : undefined}
             onClick={() => setPage('rating')}>Үнэлгээ</button>}
         </nav>
-        <span className={healthError ? 'connection offline' : 'connection'}>
-          <i aria-hidden="true" />{healthError ? 'Холболт тасарсан' : health ? 'Холбогдсон' : 'Холбож байна'}
-        </span>
+        <div className="topbar-end">
+          <span className={healthError ? 'connection offline' : 'connection'}>
+            <i aria-hidden="true" />{healthError ? 'Холболт тасарсан' : health ? 'Холбогдсон' : 'Холбож байна'}
+          </span>
+          <button type="button" className="theme-toggle" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            aria-label={theme === 'dark' ? 'Цайвар горим руу шилжих' : 'Бараан горим руу шилжих'}
+            title={theme === 'dark' ? 'Цайвар горим' : 'Бараан горим'}>{theme === 'dark' ? '☀' : '☾'}</button>
+        </div>
       </header>
 
-      {page === 'plan' ? <>
+      {page === 'home' ? <Landing onStart={() => { setPage('plan'); window.scrollTo(0, 0) }}
+        onRules={() => { setPage('rules'); window.scrollTo(0, 0) }} />
+      : page === 'plan' ? <>
         <div className="page-heading">
           <h1>Хашааны төлөвлөлт</h1>
         </div>
@@ -398,7 +404,7 @@ export default function App() {
               <div className="viewer-header">
                 <div>
                   <h2>{selected ? `Хувилбар ${selected.id}` : plot ? 'Газрын зураг' : view === 'map' ? 'Хашаагаа олж зурна уу' : 'Жишээ төлөвлөлт'}</h2>
-                  <p>{selected?.strategy_label || (plot ? plot.name : view === 'map' ? 'Хиймэл дагуулын зураг' : 'Гэр, байшинтай модон хашаа')}</p>
+                  <p>{selected?.strategy_label || (plot ? plot.name : view === 'map' ? 'Хиймэл дагуулын зураг' : 'Байшин, гараж, худагтай 20 × 35 м хашаа')}</p>
                 </div>
                 <div className="view-switch" aria-label="Дүрслэлийн хэлбэр">
                   <button className={view === 'map' ? 'active' : ''} disabled={!!redDraft} onClick={() => setView('map')}>Газрын зураг</button>
@@ -423,13 +429,14 @@ export default function App() {
               ) : view === '3d' ? (
                 <Suspense fallback={<div className="scene-loading">Зураг ачаалж байна…</div>}>
                   <PlotScene boundary={sceneBoundary} objects={sceneObjects} streetSide={streetSide}
-                    gate={gate} gates={gates} showStreet={!realPlot} terrain={visibleTerrain} redLine={visibleRedLine} />
+                    gate={gate} gates={gates} showStreet={!realPlot} terrain={visibleTerrain} redLine={visibleRedLine}
+                    zones={visibleZones} neighbors={neighbors} />
                 </Suspense>
               ) : (
                 <div className="top-view">
                   <LayoutView boundary={sceneBoundary} objects={sceneObjects} streetSide={streetSide}
                     gate={gate} gates={gates} showStreet={!realPlot} showEdges terrain={visibleTerrain} redLine={visibleRedLine}
-                    neighbors={neighbors} draftPoint={redDraft?.[0]} onPick={redDraft && drawRedLine}
+                    neighbors={neighbors} zones={visibleZones} draftPoint={redDraft?.[0]} onPick={redDraft && drawRedLine}
                     image={onImage ? plot?.image : null} height="100%" />
                 </div>
               )}
@@ -445,10 +452,14 @@ export default function App() {
                     <i style={{ background: GATE_INFO[kind].color }} />{GATE_INFO[kind].label} · {fmt.format(width_m)} м
                   </span>)}
                   {gate && <span><i className="gate-swatch" />Боломжит орц</span>}
+                  {view !== 'map' && visibleZones?.house?.length > 0 && <span title="Байшин, гэрийг хашаанаас 3 м, гудамжнаас 3–5 м зайтай барина (R1, R3)">
+                    <i className="setback-swatch" />Барилга барих хязгаар</span>}
                 </div>
                 {area !== undefined && <span className="area-label">{fmt.format(area)} м²</span>}
               </div>
               {plot && <div className="map-tools">
+                {hasZones && view !== 'map' && <label className="check"><input type="checkbox" checked={showZones}
+                  onChange={(event) => setShowZones(event.target.checked)} />Барих хязгаар</label>}
                 {view === '2d' && plot.image && <label className="check"><input type="checkbox"
                   checked={onImage} onChange={(event) => setOnImage(event.target.checked)} />Эх зураг</label>}
                 {terrain && <label className="check"><input type="checkbox" checked={showSlope}

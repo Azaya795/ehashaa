@@ -16,7 +16,7 @@ export const TYPE_INFO = {
 }
 
 export const GATE_INFO = {
-  vehicle: { label: 'Машины гол хаалга', color: '#295749' },
+  vehicle: { label: 'Машины гол хаалга', color: '#2f9284' },
   pedestrian: { label: 'Явган хүний хаалга', color: '#a87732' },
 }
 

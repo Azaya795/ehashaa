@@ -2,7 +2,7 @@
 // Coordinates are meters; y grows down. The street can be on any side.
 import { useEffect, useRef, useState } from 'react'
 import { GATE_INFO, SLOPE_LABELS, TOILET_APRON, TYPE_INFO } from '../constants'
-import { footprintFrame } from '../footprint'
+import { footprintFrame, footprintSummary } from '../footprint'
 
 const toPoints = (poly) => poly.map(([x, y]) => `${x},${y}`).join(' ')
 
@@ -45,10 +45,11 @@ function SwingArcs({ gate, font, color }) {
 
 export default function LayoutView({
   boundary, objects = [], streetSide = 'top', image = null, showEdges = false,
-  showStreet = true, gate = null, gates = [], height = 320, terrain, redLine, draftPoint, onPick, neighbors = [],
+  showStreet = true, gate = null, gates = [], height = 320, terrain, redLine, draftPoint, onPick, neighbors = [], zones = null,
 }) {
   const svgRef = useRef(null)
   const [keyboardPoint, setKeyboardPoint] = useState(null)
+  const [hovered, setHovered] = useState(null)
   const picking = Boolean(onPick)
   useEffect(() => { if (picking) svgRef.current?.focus() }, [picking])
   const xs = boundary.map((p) => p[0])
@@ -119,8 +120,8 @@ export default function LayoutView({
       )}
 
       {/* street */}
-      {showStreet && <><rect x={street.x} y={street.y} width={street.w} height={street.h} fill="#dedbd2" opacity={0.9} />
-      <text x={sx} y={sy + font * 0.35} fontSize={font} textAnchor="middle" fill="#4d574e"
+      {showStreet && <><rect x={street.x} y={street.y} width={street.w} height={street.h} style={{ fill: 'var(--plan-street)' }} />
+      <text x={sx} y={sy + font * 0.35} fontSize={font} textAnchor="middle" style={{ fill: 'var(--plan-street-text)' }}
         transform={vertical ? `rotate(-90 ${sx} ${sy})` : undefined}>
         Гудамж
       </text></>}
@@ -131,14 +132,22 @@ export default function LayoutView({
       </polygon>)}
 
       {/* land plot */}
-      <polygon points={toPoints(boundary)} fill={steep ? '#eddcc4' : '#e9eedc'} fillOpacity={image ? 0.26 : 1}
-        stroke="#465b3e" strokeWidth={size / 170} />
+      <polygon points={toPoints(boundary)} fillOpacity={image ? 0.26 : 1} strokeWidth={size / 170}
+        style={{ fill: steep ? 'var(--plan-yard-steep)' : 'var(--plan-yard)', stroke: 'var(--plan-edge)' }} />
 
       {objects.filter((object) => object.placed && object.drive).map((object, index) =>
         <polygon key={index} points={toPoints(object.drive)} fill="#d7d8ce" stroke="#898d85" strokeWidth={size / 460}>
           <title>Зогсоол руу орох зам, маневрын зай</title>
         </polygon>
       )}
+
+      {/* where buildings may stand: setbacks from the fence and street (red dashes) */}
+      {zones?.house?.map((zone, i) => (
+        <polygon key={i} points={toPoints(zone)} fill="none" stroke="#e0322f" strokeWidth={size / 330}
+          strokeDasharray={`${size / 75} ${size / 120}`} strokeLinejoin="round">
+          <title>Барилга барих хязгаар: хашаа, гудамжнаас барих зай</title>
+        </polygon>
+      ))}
 
       {gates.map(({ kind, clearance }) =>
         <polygon key={kind} points={toPoints(clearance)} fill={GATE_INFO[kind].color} fillOpacity={0.15} />
@@ -156,8 +165,8 @@ export default function LayoutView({
           const labelY = y + (upright ? 0 : Math.sign(y - (minY + maxY) / 2) * font * .7)
           return (
             <text key={i} x={labelX} y={labelY} transform={upright ? `rotate(-90 ${labelX} ${labelY})` : undefined}
-              dominantBaseline="central" fontSize={font * .87} textAnchor="middle" fill="#334b40"
-              paintOrder="stroke" stroke="#f6f3e8" strokeWidth={font * .14} strokeLinejoin="round">
+              dominantBaseline="central" fontSize={font * .87} textAnchor="middle"
+              paintOrder="stroke" strokeWidth={font * .14} strokeLinejoin="round" style={{ fill: 'var(--ink)', stroke: 'var(--canvas)' }}>
               {len.toFixed(1)} м
             </text>
           )
@@ -181,9 +190,9 @@ export default function LayoutView({
           const radius = Math.min(o.width, o.length) / 2
           const apron = o.type === 'toilet' ? footprintFrame(o) : null
           return (
-            <g key={i}>
-              <title>{info.label} · {ger ? `Ø ${radius * 2} м` : `${o.width} × ${o.length} м`}
-                {o.vehicles ? ` · ${o.vehicles} машин` : ''}</title>
+            <g key={i} className="plan-object" onPointerEnter={() => setHovered({ object: o, cx, cy })}
+              onPointerLeave={() => setHovered(null)}>
+              <title>{info.label} · {footprintSummary(o)}{o.vehicles ? ` · ${o.vehicles} машин` : ''}</title>
               {apron && <rect x={cx - apron.width / 2 - TOILET_APRON} y={cy - apron.length / 2 - TOILET_APRON}
                 width={apron.width + 2 * TOILET_APRON} height={apron.length + 2 * TOILET_APRON}
                 transform={`rotate(${o.rotation_deg ?? 0} ${cx} ${cy})`}
@@ -216,6 +225,17 @@ export default function LayoutView({
         <polyline points={toPoints(redLine)} fill="none" stroke="#bd302f" strokeWidth={font * .17}
           strokeDasharray={`${font * .52} ${font * .16}`} />
       </g>}
+      {hovered && !picking && (() => {
+        const text = `${TYPE_INFO[hovered.object.type].label} · ${footprintSummary(hovered.object)}`
+        const width = text.length * font * .36 + font * .8
+        const top = Math.max(vb.y + font * .2, hovered.cy - font * 2.1)
+        const left = Math.min(Math.max(vb.x + font * .2, hovered.cx - width / 2), vb.x + vb.w - width - font * .2)
+        return <g pointerEvents="none" aria-hidden="true">
+          <rect x={left} y={top} width={width} height={font * 1.05} rx={font * .5} fill="#1d2838" stroke="#5fd0c3" strokeWidth={font * .05} />
+          <text x={left + width / 2} y={top + font * .54} fontSize={font * .6} textAnchor="middle" dominantBaseline="central"
+            fill="#f3f7fb" fontWeight="600">{text}</text>
+        </g>
+      })()}
       {draftPoint && <circle cx={draftPoint[0]} cy={draftPoint[1]} r={font * .25} fill="#bd302f" />}
       {picking && keyboardPoint && <circle cx={keyboardPoint[0]} cy={keyboardPoint[1]} r={font * .23}
         fill="#fffdfa" stroke="#bd302f" strokeWidth={font * .11} />}
@@ -229,9 +249,9 @@ export default function LayoutView({
           fill={steep ? '#953721' : '#365839'}>{terrain.grade_pct}% налуу</text>
       </g>}
       <g aria-label="Хойд зүг">
-        <text x={northX} y={northY} fontSize={font * .8} textAnchor="middle" fill="#3b4b3d">Х</text>
+        <text x={northX} y={northY} fontSize={font * .8} textAnchor="middle" fill="currentColor">Х</text>
         <path d={`M ${northX} ${northY + font * .24} l ${font * .23} ${font * .7} l ${-font * .23} ${-font * .18} l ${-font * .23} ${font * .18} Z`}
-          fill="#3b4b3d" />
+          fill="currentColor" />
       </g>
     </svg>
   )
