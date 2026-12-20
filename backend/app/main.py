@@ -137,7 +137,8 @@ def fit(req: FitRequest):
     try:
         entrances, cons = _frontage(req)
         measurements = available_sizes(req.boundary, _requested_objects(req), cons, req.infrastructure)
-        return {**measurements, "entrances": entrances, "toilet_source_url": TOILET_SOURCE_URL}
+        return {**measurements, "entrances": entrances, "toilet_source_url": TOILET_SOURCE_URL,
+                "buildable_zones": buildable_zones(req.boundary, cons)}
     except PlotError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

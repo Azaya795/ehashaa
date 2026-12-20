@@ -1,21 +1,45 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { TOILET_APRON } from '../constants'
-import { footprintFrame } from '../footprint'
+import { TOILET_APRON, TYPE_INFO } from '../constants'
+import { footprintFrame, footprintSummary } from '../footprint'
+import { polygonGap } from '../geo'
 import LayoutView from './LayoutView'
 
+// Backdrop colours follow the page theme; everything on the plot stays the same.
+const BACKDROP = {
+  dark: { sky: 0x26303f, floor: 0x2e3a4c, gridMajor: 0x5d6f8a, gridMinor: 0x4b5a72 },
+  light: { sky: 0xe7edf3, floor: 0xdfe6ee, gridMajor: 0xb4c0ce, gridMinor: 0xc9d2dd },
+}
+const currentTheme = () => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+
 const COLORS = {
-  earth: 0x655342,
-  yard: 0x819750,
-  garden: 0x79984b,
-  fence: 0x5b493a,
-  wall: 0xede5d5,
-  roof: 0x3e4946,
-  paving: 0xb1b2a7,
+  earth: 0x4b3c30,
+  yard: 0x6c9a5b,
+  garden: 0x7aa865,
+  fence: 0x8f4a1f,
+  plank: 0xd8772b,
+  wall: 0xf4f3ef,
+  roof: 0x2f5ca8,
+  garageWall: 0xe8e6e0,
+  garageRoof: 0x6c7787,
+  paving: 0xb9bcc0,
+  asphalt: 0x8d96a4,
   window: 0x243d41,
   glass: 0xa6cec1,
+  setback: 0xff4747,
+  dimension: 0x9fd8ea,
 }
+
+// Minimum gaps from the norms, shown as labelled measurements in the scene.
+const NORM_PAIRS = [
+  ['well', 'toilet', 25, 'Худаг–Жорлон'],
+  ['house', 'garage', 6, 'Сууц–Гараж'],
+  ['house', 'toilet', 8, 'Сууц–Жорлон'],
+  ['ger', 'toilet', 8, 'Гэр–Жорлон'],
+]
+const NORM_RINGS = { well: [25, 0x7cc4dc, ['toilet']], toilet: [8, 0xe2b84c, ['house', 'ger']] }
+const meters = new Intl.NumberFormat('mn-MN', { maximumFractionDigits: 1 })
 
 function solid(color) {
   return new THREE.MeshStandardMaterial({ color, roughness: 0.88 })
@@ -69,7 +93,7 @@ function timberSection(scene, at, from, to, material, geometry, rotation, length
     plank.position.set(x, height / 2 + .025, z)
     plank.updateMatrix()
     planks.setMatrixAt(i, plank.matrix)
-    planks.setColorAt(i, color.set(0xa27650).multiplyScalar(.76 + ((i * 13) % 17) / 46))
+    planks.setColorAt(i, color.set(COLORS.plank).multiplyScalar(.80 + ((i * 13) % 17) / 60))
   }
   planks.castShadow = true
   planks.receiveShadow = true
@@ -233,8 +257,8 @@ function drawObject(scene, object) {
     const garage = object.type === 'garage'
     const h = garage ? 2.65 : 3.3
     const trim = solid(COLORS.window)
-    block(scene, solid(garage ? 0xb4ad98 : COLORS.wall), w, h, d, x, h / 2, z)
-    roof(scene, solid(garage ? 0x58645c : COLORS.roof), x, z, w, d, h, garage ? 0.65 : Math.min(2.5, w * 0.24))
+    block(scene, solid(garage ? COLORS.garageWall : COLORS.wall), w, h, d, x, h / 2, z)
+    roof(scene, solid(garage ? COLORS.garageRoof : COLORS.roof), x, z, w, d, h, garage ? 0.65 : Math.min(2.5, w * 0.24))
     block(scene, trim, w * (garage ? 0.69 : 0.15), h * 0.69, 0.05, x, h * 0.345, maxZ + 0.02)
     if (!garage) {
       const cedar = solid(0xb08053)
@@ -357,13 +381,90 @@ function drawObject(scene, object) {
   }
 }
 
-export default function PlotScene({ boundary, objects, streetSide, gate, gates, showStreet, terrain, redLine }) {
+// Short flat dashes along a closed ring (the red "buildable" limit reads clearly from every angle).
+function dashedRing(parent, ring, material, y, dash = .75, gap = .45, width = .16) {
+  const geometry = new THREE.BoxGeometry()
+  const pieces = []
+  for (const [i, a] of ring.entries()) {
+    const b = ring[(i + 1) % ring.length]
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1])
+    const ux = (b[0] - a[0]) / length, uz = (b[1] - a[1]) / length
+    for (let t = 0; t < length; t += dash + gap) {
+      const end = Math.min(length, t + dash)
+      pieces.push({ x: a[0] + ux * (t + end) / 2, z: a[1] + uz * (t + end) / 2, length: end - t, angle: -Math.atan2(uz, ux) })
+    }
+  }
+  const dashes = new THREE.InstancedMesh(geometry, material, pieces.length)
+  const piece = new THREE.Object3D()
+  pieces.forEach(({ x, z, length, angle }, i) => {
+    piece.position.set(x, y, z)
+    piece.rotation.y = angle
+    piece.scale.set(length, .035, width)
+    piece.updateMatrix()
+    dashes.setMatrixAt(i, piece.matrix)
+  })
+  parent.add(dashes)
+}
+
+function dashedLine(parent, points, color, y, dashSize = .55, gapSize = .4) {
+  const geometry = new THREE.BufferGeometry().setFromPoints(points.map(([x, z]) => new THREE.Vector3(x, y, z)))
+  const line = new THREE.Line(geometry, new THREE.LineDashedMaterial({ color, dashSize, gapSize, transparent: true, opacity: .9 }))
+  line.computeLineDistances()
+  parent.add(line)
+}
+
+function normRing(parent, x, z, radius, color) {
+  const ring = new THREE.Mesh(new THREE.RingGeometry(radius - .07, radius + .07, 180),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: .75, side: THREE.DoubleSide, depthWrite: false }))
+  ring.rotation.x = -Math.PI / 2
+  ring.position.set(x, .08, z)
+  parent.add(ring)
+}
+
+function street(scene, side, center, minX, maxX, minZ, maxZ) {
+  const width = 7
+  const horizontal = side === 'top' || side === 'bottom'
+  const along = (horizontal ? maxX - minX : maxZ - minZ) + 60
+  const offset = 1.6 + width / 2
+  const x = horizontal ? center.x : side === 'left' ? minX - offset : maxX + offset
+  const z = horizontal ? (side === 'top' ? minZ - offset : maxZ + offset) : center.z
+  block(scene, solid(COLORS.asphalt), horizontal ? along : width, .06, horizontal ? width : along, x, -.27, z).castShadow = false
+  const paint = solid(0xf1f3f5)
+  for (let t = -along / 2 + 1; t < along / 2; t += 3.2) {
+    block(scene, paint, horizontal ? 1.6 : .16, .02, horizontal ? .16 : 1.6,
+      horizontal ? x + t : x, -.23, horizontal ? z : z + t).castShadow = false
+  }
+}
+
+function frontageEdge(boundary, gates, streetSide, [cx, cz]) {
+  const n = boundary.length
+  const opening = gates.find(({ kind }) => kind === 'vehicle') ?? gates[0]
+  if (opening) {
+    const index = boundary.findIndex((_, i) => opening.edge.includes(i + 1) && opening.edge.includes((i + 1) % n + 1))
+    if (index >= 0) return index
+  }
+  const [wx, wz] = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] }[streetSide] ?? [0, 1]
+  let best = 0, bestScore = -Infinity
+  boundary.forEach(([ax, az], i) => {
+    const [bx, bz] = boundary[(i + 1) % n]
+    const score = ((ax + bx) / 2 - cx) * wx + ((az + bz) / 2 - cz) * wz
+    if (score > bestScore) { best = i; bestScore = score }
+  })
+  return best
+}
+
+export default function PlotScene({ boundary, objects, streetSide, gate, gates, showStreet, terrain, redLine,
+  zones = null, neighbors = [], theme = null }) {
   const host = useRef(null)
+  const overlay = useRef(null)
+  const tip = useRef(null)
   const controlsRef = useRef(null)
   const [unavailable, setUnavailable] = useState(false)
+  const [showLabels, setShowLabels] = useState(true)
 
   useEffect(() => {
     const element = host.current
+    const card = tip.current
     let renderer
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
@@ -378,7 +479,8 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
     const span = Math.max(maxX - minX, maxZ - minZ)
     const center = new THREE.Vector3((minX + maxX) / 2, 0, (minZ + maxZ) / 2)
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color(0xe8e8db)
+    scene.background = new THREE.Color()
+    scene.fog = new THREE.Fog(0, span * 5, span * 11)
     const camera = new THREE.OrthographicCamera(-span, span, span, -span, .1, span * 14)
     let [eyeX, eyeZ] = { top: [.78, -1.04], bottom: [.78, 1.04], left: [-1.04, .78], right: [1.04, .78] }[streetSide]
     const opening = gates.find(({ kind }) => kind === 'vehicle')
@@ -397,8 +499,8 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
     renderer.domElement.setAttribute('aria-label', 'Хашааны эргүүлж харах 3D загвар')
     element.appendChild(renderer.domElement)
 
-    scene.add(new THREE.HemisphereLight(0xfffaf0, 0x7b896c, 1.62))
-    const sun = new THREE.DirectionalLight(0xffeee0, 2.4)
+    scene.add(new THREE.HemisphereLight(0xf3f6ff, 0x3a4658, 1.75))
+    const sun = new THREE.DirectionalLight(0xfff4e6, 2.3)
     sun.position.copy(center).add(new THREE.Vector3(-span * .55, span, -span * .38))
     sun.target.position.copy(center)
     sun.castShadow = true
@@ -419,24 +521,48 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
     site.matrixAutoUpdate = false
     site.matrix.set(1, 0, 0, 0, sx, 1, sz, -sx * center.x - sz * center.z, 0, 0, 1, 0, 0, 0, 0, 1)
     scene.add(site)
-    const base = solid(0xe3e0d1)
-    block(scene, base, span * 6, .1, span * 6, center.x, -(.5 + span * grade * .75), center.z).castShadow = false
+
+    // dark drafting floor with a 2 m grid, as in a planning tool
+    const floorY = -(.32 + span * grade * .75)
+    const floor = block(scene, solid(0), span * 12, .1, span * 12, center.x, floorY - .05, center.z)
+    floor.castShadow = false
+    const cells = Math.round(span * 12 / 2)
+    let grid = null
+    const paintBackdrop = () => {
+      const colors = BACKDROP[theme ?? currentTheme()]
+      scene.background.setHex(colors.sky)
+      scene.fog.color.setHex(colors.sky)
+      floor.material.color.setHex(colors.floor)
+      if (grid) {
+        scene.remove(grid)
+        grid.geometry.dispose()
+        grid.material.dispose()
+      }
+      grid = new THREE.GridHelper(cells * 2, cells, colors.gridMajor, colors.gridMinor)
+      grid.position.set(center.x, floorY + .03, center.z)
+      scene.add(grid)
+    }
+    paintBackdrop()
+
     ground(site, boundary, COLORS.earth, -.35)
     ground(site, boundary, COLORS.yard)
     for (const [i, point] of boundary.entries()) {
       lineBlock(site, solid(COLORS.earth), point, boundary[(i + 1) % boundary.length], .14, .35, -.175)
     }
-    if (showStreet) {
-      const asphalt = solid(0x696b65)
-      if (streetSide === 'top' || streetSide === 'bottom') {
-        block(scene, asphalt, maxX - minX + 14, .045, 3.5, center.x, -.28,
-          streetSide === 'top' ? minZ - 2.6 : maxZ + 2.6)
-      } else {
-        block(scene, asphalt, 3.5, .045, maxZ - minZ + 14,
-          streetSide === 'left' ? minX - 2.6 : maxX + 2.6, -.28, center.z)
-      }
+    if (showStreet) street(scene, streetSide, center, minX, maxX, minZ, maxZ)
+    const glassBox = new THREE.MeshStandardMaterial({ color: 0xc9d4e4, transparent: true, opacity: .16, depthWrite: false, roughness: .3 })
+    for (const points of neighbors) {
+      const shape = new THREE.Shape()
+      points.forEach(([px, pz], i) => { if (i) shape.lineTo(px, -pz); else shape.moveTo(px, -pz) })
+      const volume = mesh(scene, new THREE.ExtrudeGeometry(shape, { depth: 3.2, bevelEnabled: false }), glassBox, 0, -.3, 0)
+      volume.rotation.x = -Math.PI / 2
+      volume.castShadow = false
     }
     yardFence(site, boundary, gates)
+
+    // the limit buildings must stay inside: setbacks from the fence and the street (red dashes)
+    const setbackMaterial = new THREE.MeshBasicMaterial({ color: COLORS.setback })
+    for (const ring of zones?.house ?? []) dashedRing(site, ring, setbackMaterial, .07)
     if (redLine) {
       lineBlock(site, solid(0xbb3837), redLine[0], redLine[1], .13, .075, .08)
     }
@@ -455,7 +581,9 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
       const [px, pz] = gate.point
       mesh(site, new THREE.SphereGeometry(.22, 12, 8), solid(0xa45135), px, 1.96, pz)
     }
-    for (const object of objects.filter((item) => item.placed && item.polygon)) {
+    const pickable = []
+    const placed = objects.filter((item) => item.placed && item.polygon)
+    for (const object of placed) {
       if (object.drive) ground(site, object.drive, COLORS.paving, .019)
       const { cx, cy, angle, points, width, length } = footprintFrame(object)
       const group = new THREE.Group()
@@ -471,6 +599,54 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
         if (footing > .04) block(group, solid(0xa39c8b), width, footing + .04, length, 0, -footing / 2, 0)
       }
       drawObject(group, { ...object, polygon: points })
+      group.userData.info = {
+        title: TYPE_INFO[object.type]?.label ?? object.type,
+        detail: footprintSummary(object) + (object.vehicles ? ` · ${object.vehicles} машин` : ''),
+      }
+      pickable.push(group)
+    }
+
+    // labels: plot size, norm distances; projected onto an HTML layer every frame
+    const labels = []
+    const layer = overlay.current
+    const addLabel = (text, [px, pz], height, tone = '') => {
+      const el = document.createElement('span')
+      el.className = `scene-pill${tone ? ` ${tone}` : ''}`
+      el.textContent = text
+      layer.appendChild(el)
+      labels.push({ el, position: new THREE.Vector3(px, groundHeight(px, pz) + height, pz) })
+    }
+    const centroid = [boundary.reduce((s, [bx]) => s + bx, 0) / boundary.length,
+      boundary.reduce((s, [, bz]) => s + bz, 0) / boundary.length]
+    const front = frontageEdge(boundary, gates, streetSide, centroid)
+    for (const [index, name] of [[front, 'Өргөн'], [(front - 1 + boundary.length) % boundary.length, 'Урт']]) {
+      const a = boundary[index], b = boundary[(index + 1) % boundary.length]
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1])
+      let nx = -(b[1] - a[1]) / length, nz = (b[0] - a[0]) / length
+      const mx = (a[0] + b[0]) / 2, mz = (a[1] + b[1]) / 2
+      if ((mx - centroid[0]) * nx + (mz - centroid[1]) * nz < 0) { nx = -nx; nz = -nz }
+      const out = (point, d) => [point[0] + nx * d, point[1] + nz * d]
+      dashedLine(site, [out(a, 1.1), out(b, 1.1)], COLORS.dimension, .05)
+      addLabel(`${name}: ${meters.format(length)} м`, out([mx, mz], 2.6), .2)
+    }
+    const firstOf = (type) => placed.filter((item) => item.type === type)
+    for (const [typeA, typeB, minimum, name] of NORM_PAIRS) {
+      let gap = null
+      for (const a of firstOf(typeA)) for (const b of firstOf(typeB)) {
+        const candidate = polygonGap(a.polygon, b.polygon)
+        if (!gap || candidate.distance < gap.distance) gap = candidate
+      }
+      if (!gap) continue
+      dashedLine(site, [gap.from, gap.to], 0xd9eef5, .12, .4, .3)
+      addLabel(`${name}: ${meters.format(gap.distance)}м (≥${minimum}м)`,
+        [(gap.from[0] + gap.to[0]) / 2, (gap.from[1] + gap.to[1]) / 2], 1.3, gap.distance + .05 >= minimum ? 'ok' : 'bad')
+    }
+    for (const [type, [radius, color, partners]] of Object.entries(NORM_RINGS)) {
+      if (!placed.some((item) => partners.includes(item.type))) continue
+      for (const object of firstOf(type)) {
+        const { cx, cy, width, length } = footprintFrame(object)
+        normRing(site, cx, cy, radius + Math.min(width, length) / 2, color)
+      }
     }
 
     const controls = new OrbitControls(camera, renderer.domElement)
@@ -481,7 +657,17 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
     controls.maxPolarAngle = Math.PI / 2.15
     controls.update()
     controls.saveState()
-    const render = () => renderer.render(scene, camera)
+    const placeLabels = () => {
+      const w = element.clientWidth, h = element.clientHeight
+      for (const { el, position } of labels) {
+        const p = position.clone().project(camera)
+        el.style.transform = `translate(${(p.x + 1) / 2 * w}px, ${(1 - p.y) / 2 * h}px) translate(-50%, -50%)`
+      }
+    }
+    const render = () => {
+      renderer.render(scene, camera)
+      placeLabels()
+    }
     const resize = () => {
       const aspect = element.clientWidth / Math.max(element.clientHeight, 1)
       camera.updateMatrixWorld()
@@ -489,7 +675,7 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
         new THREE.Vector3(x, groundHeight(x, z), z).applyMatrix4(camera.matrixWorldInverse))
       const halfWidth = Math.max(...projected.map(({ x }) => Math.abs(x)))
       const halfHeight = Math.max(...projected.map(({ y }) => Math.abs(y)))
-      const padding = Math.max(5, span * .07) + (showStreet ? 2 : 0)
+      const padding = Math.max(5, span * .07) + (showStreet ? 3 : 0)
       const extent = Math.max(halfHeight + padding, (halfWidth + padding) / aspect)
       camera.left = -extent * aspect
       camera.right = extent * aspect
@@ -499,15 +685,63 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
       renderer.setSize(element.clientWidth, element.clientHeight)
       render()
     }
+
+    // hover: highlight the structure and show its real footprint in m²
+    const raycaster = new THREE.Raycaster()
+    const pointer = new THREE.Vector2()
+    let hovered = null
+    const highlight = (group, on) => group?.traverse((item) => {
+      if (item.material?.emissive) item.material.emissive.setHex(on ? 0x24324a : 0x000000)
+    })
+    const onMove = (event) => {
+      const box = renderer.domElement.getBoundingClientRect()
+      pointer.set((event.clientX - box.left) / box.width * 2 - 1, -(event.clientY - box.top) / box.height * 2 + 1)
+      raycaster.setFromCamera(pointer, camera)
+      let target = null
+      for (const hit of raycaster.intersectObjects(pickable, true)) {
+        let node = hit.object
+        while (node && !node.userData.info) node = node.parent
+        if (node) { target = node; break }
+      }
+      if (target !== hovered) {
+        highlight(hovered, false)
+        highlight(target, true)
+        hovered = target
+        if (target) {
+          card.firstChild.textContent = target.userData.info.title
+          card.lastChild.textContent = target.userData.info.detail
+        }
+        render()
+      }
+      card.hidden = !target
+      renderer.domElement.style.cursor = target ? 'pointer' : ''
+      if (target) card.style.transform = `translate(${event.clientX - box.left + 14}px, ${event.clientY - box.top + 14}px)`
+    }
+    const onLeave = () => {
+      highlight(hovered, false)
+      hovered = null
+      card.hidden = true
+      render()
+    }
+    renderer.domElement.addEventListener('pointermove', onMove)
+    renderer.domElement.addEventListener('pointerleave', onLeave)
+
     const observer = new ResizeObserver(resize)
     observer.observe(element)
+    const themeWatch = new MutationObserver(() => { paintBackdrop(); render() })
+    if (!theme) themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     controls.addEventListener('change', render)
     controlsRef.current = controls
     resize()
     return () => {
       controlsRef.current = null
       observer.disconnect()
+      themeWatch.disconnect()
       controls.dispose()
+      renderer.domElement.removeEventListener('pointermove', onMove)
+      renderer.domElement.removeEventListener('pointerleave', onLeave)
+      for (const { el } of labels) el.remove()
+      card.hidden = true
       scene.traverse((object) => {
         object.geometry?.dispose()
         object.material?.dispose()
@@ -516,18 +750,24 @@ export default function PlotScene({ boundary, objects, streetSide, gate, gates, 
       renderer.dispose()
       renderer.domElement.remove()
     }
-  }, [boundary, objects, streetSide, gate, gates, showStreet, terrain, redLine])
+  }, [boundary, objects, streetSide, gate, gates, showStreet, terrain, redLine, zones, neighbors, theme])
 
   if (unavailable) return <div className="scene-fallback">
     <LayoutView boundary={boundary} objects={objects} streetSide={streetSide} gate={gate} gates={gates}
-      showStreet={showStreet} terrain={terrain} redLine={redLine} />
+      showStreet={showStreet} terrain={terrain} redLine={redLine} zones={zones} />
     <p className="hint">Энэ браузер дээр 2D зураг харуулж байна.</p>
   </div>
-  return <div className="scene-shell">
+  return <div className={`scene-shell${showLabels ? '' : ' labels-off'}`}>
     <div className="scene-canvas" ref={host} />
+    <div className="scene-labels" ref={overlay} aria-hidden="true" />
+    <div className="scene-tooltip" ref={tip} role="status" hidden><strong /><span /></div>
     <div className="scene-controls">
-      <span>Чирж эргүүлнэ · Гүйлгэж томруулна</span>
-      <button type="button" onClick={() => controlsRef.current?.reset()}>Анхны харагдац</button>
+      <span>Чирж эргүүлнэ · Гүйлгэж томруулна · Барилга дээр очиход талбай харагдана</span>
+      <div>
+        <button type="button" aria-pressed={showLabels} onClick={() => setShowLabels(!showLabels)}>
+          {showLabels ? 'Хэмжээс нуух' : 'Хэмжээс харуулах'}</button>
+        <button type="button" onClick={() => controlsRef.current?.reset()}>Анхны харагдац</button>
+      </div>
     </div>
   </div>
 }
